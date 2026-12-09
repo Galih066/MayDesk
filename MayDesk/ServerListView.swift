@@ -13,7 +13,9 @@ struct ServerListView: View {
     @Environment(\.modelContext) private var context
     
     @State private var isAdding = false
+    @State private var showDeleteAlert = false
     @State private var editingServer: Server?
+    @State private var deletingServer: Server?
     
     var body: some View {
         List {
@@ -25,7 +27,10 @@ struct ServerListView: View {
                     }
                     Spacer()
                     Button("Edit", systemImage: "pencil") { editingServer = server }
-                    Button("Delete", systemImage: "trash", role: .destructive) { context.delete(server) }
+                    Button("Delete", systemImage: "trash", role: .destructive) {
+                        deletingServer = server
+                        showDeleteAlert = true
+                    }
                     .contextMenu {
                         Button("Delete", role: .destructive) {
                             context.delete(server)
@@ -48,5 +53,11 @@ struct ServerListView: View {
         .toolbar { Button("Add",systemImage: "plus") { isAdding = true }}
         .sheet(isPresented: $isAdding) { ServerFormView(server: nil) }
         .sheet(item: $editingServer) { server in ServerFormView(server: server)}
+        .alert("Are you sure delete this server?", isPresented: $showDeleteAlert, presenting: deletingServer) { server in
+            Button("Delete", role: .destructive) { context.delete(server) }
+            Button("Cancel", role: .cancel) { }
+        } message: { server in
+            Text("Server \(server.name) will deleted permanently")
+        }
     }
 }
