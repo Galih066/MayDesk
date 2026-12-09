@@ -1,0 +1,26 @@
+//
+//  MayDeskApp.swift
+//  MayDesk
+//
+//  Created by Galih Dapa Imanda on 09/12/26.
+//
+
+import SwiftUI
+import SwiftData
+
+@main
+struct MayDeskApp: App {
+    var body: some Scene {
+        WindowGroup {
+            ContentView()
+        }
+        .modelContainer(for: Server.self)
+        .defaultWindowPlacement { content, context in
+            let defaultScreenNumb = 0.9
+            let screen = context.defaultDisplay.visibleRect
+            let size = CGSize(width: screen.width * defaultScreenNumb, height: screen.height * defaultScreenNumb)
+            
+            return WindowPlacement(.center, size: size)
+        }
+    }
+}
