@@ -14,16 +14,16 @@ final class Server {
     var host: String
     var port: Int
     var username: String
-    var identityFile: String?
+    var password: String
     var createdAt: Date
     var credentialId: UUID = UUID()
     
-    init(name: String, host: String, port: Int = 22, username: String, identityFile: String? = nil) {
+    init(name: String, host: String, port: Int = 22, username: String, password: String, identityFile: String? = nil) {
         self.name = name
         self.host = host
         self.port = port
         self.username = username
-        self.identityFile = identityFile
+        self.password = password
         self.createdAt = .now
         self.credentialId = UUID()
     }

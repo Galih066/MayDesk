@@ -54,7 +54,10 @@ struct ServerListView: View {
         .sheet(isPresented: $isAdding) { ServerFormView(server: nil) }
         .sheet(item: $editingServer) { server in ServerFormView(server: server)}
         .alert("Are you sure delete this server?", isPresented: $showDeleteAlert, presenting: deletingServer) { server in
-            Button("Delete", role: .destructive) { context.delete(server) }
+            Button("Delete", role: .destructive) {
+                KeychainService.delete(for: server.credentialId.uuidString)
+                context.delete(server)
+            }
             Button("Cancel", role: .cancel) { }
         } message: { server in
             Text("Server \(server.name) will deleted permanently")

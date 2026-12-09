@@ -18,17 +18,18 @@ struct ServerFormView: View {
     @State private var host = ""
     @State private var port = 22
     @State private var username = ""
-    @State private var identityFile = ""
+    @State private var password = ""
     
     private var isValid: Bool {
         !name.trimmingCharacters(in: .whitespaces).isEmpty
             && !host.trimmingCharacters(in: .whitespaces).isEmpty
             && !username.trimmingCharacters(in: .whitespaces).isEmpty
+            && !password.trimmingCharacters(in: .whitespaces).isEmpty
             && (1...65535).contains(port)
     }
     
     private func save () {
-        let key = identityFile.trimmingCharacters(in: .whitespaces)
+        let key = password.trimmingCharacters(in: .whitespaces)
         let keyOrNil: String? = key.isEmpty ? nil : key
         
         if let server {
@@ -36,9 +37,9 @@ struct ServerFormView: View {
             server.host = host
             server.port = port
             server.username = username
-            server.identityFile = identityFile
+            server.password = password
         } else {
-            context.insert(Server(name: name, host: host, port: port, username: username, identityFile: keyOrNil))
+            context.insert(Server(name: name, host: host, port: port, username: username, password: password, identityFile: keyOrNil))
         }
         
         dismiss()
@@ -51,7 +52,7 @@ struct ServerFormView: View {
                 TextField("Host", text: $host, prompt: Text("192.168.1.10"))
                 TextField("Port", value: $port, format: .number.grouping(.never))
                 TextField("Username", text: $username, prompt: Text("deployment"))
-                TextField("Private Key", text: $identityFile, prompt: Text("Optional. ex: ~/.ssh/id_ed25519"))
+                TextField("Password", text: $password, prompt: Text("*******"))
             }
         }
         .formStyle(.grouped)
@@ -66,7 +67,7 @@ struct ServerFormView: View {
                 host = server.host
                 port = server.port
                 username = server.username
-                identityFile = server.identityFile ?? ""
+                password = server.password
             }
         }
     }
