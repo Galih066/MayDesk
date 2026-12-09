@@ -29,17 +29,17 @@ struct ServerFormView: View {
     }
     
     private func save () {
-        let key = password.trimmingCharacters(in: .whitespaces)
-        let keyOrNil: String? = key.isEmpty ? nil : key
-        
         if let server {
             server.name = name
             server.host = host
             server.port = port
             server.username = username
-            server.password = password
+            
+            KeychainService.save(password, for: server.credentialId.uuidString)
         } else {
-            context.insert(Server(name: name, host: host, port: port, username: username, password: password, identityFile: keyOrNil))
+            let newServer = Server(name: name, host: host, port: port, username: username)
+            context.insert(newServer)
+            KeychainService.save(password, for: newServer.credentialId.uuidString)
         }
         
         dismiss()
@@ -67,7 +67,7 @@ struct ServerFormView: View {
                 host = server.host
                 port = server.port
                 username = server.username
-                password = server.password
+                password = KeychainService.read(for: server.credentialId.uuidString) ?? ""
             }
         }
     }

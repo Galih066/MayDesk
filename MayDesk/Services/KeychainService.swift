@@ -23,7 +23,10 @@ enum KeychainService {
         SecItemDelete(baseQuery(account) as CFDictionary)
         var query = baseQuery(account)
         query[kSecValueData as String] = Data(password.utf8)
-        return SecItemAdd(query as CFDictionary, nil) == errSecSuccess
+        
+        let status = SecItemAdd(query as CFDictionary, nil)
+        print("Keychain save:", status, SecCopyErrorMessageString(status, nil) ?? "")
+        return status == errSecSuccess
     }
     
     static func read (for account: String) -> String? {
