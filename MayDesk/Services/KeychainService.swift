@@ -25,7 +25,7 @@ enum KeychainService {
         query[kSecValueData as String] = Data(password.utf8)
         
         let status = SecItemAdd(query as CFDictionary, nil)
-        print("Keychain save:", status, SecCopyErrorMessageString(status, nil) ?? "")
+        
         return status == errSecSuccess
     }
     
