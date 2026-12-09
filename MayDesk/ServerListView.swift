@@ -12,18 +12,28 @@ struct ServerListView: View {
     @Query(sort: \Server.createdAt) private var servers: [Server]
     @Environment(\.modelContext) private var context
     
+    @State private var isAdding = false
+    @State private var editingServer: Server?
+    
     var body: some View {
         List {
             ForEach(servers) { server in
-                VStack(alignment: .leading) {
-                    Text(server.name).font(.headline)
-                    Text("\(server.username)@\(server.host):@\(server.port)").font(.caption).foregroundStyle(.secondary)
-                }
-                .contextMenu {
-                    Button("Delete", role: .destructive) {
-                        context.delete(server)
+                HStack {
+                    VStack(alignment: .leading) {
+                        Text(server.name).font(.headline)
+                        Text("\(server.username)@\(server.host):@\(server.port)").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Edit", systemImage: "pencil") { editingServer = server }
+                    Button("Delete", systemImage: "trash", role: .destructive) { context.delete(server) }
+                    .contextMenu {
+                        Button("Delete", role: .destructive) {
+                            context.delete(server)
+                        }
                     }
                 }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
             }
         }
         .overlay {
@@ -35,11 +45,8 @@ struct ServerListView: View {
                 )
             }
         }
-        .toolbar {
-            Button("Add",systemImage: "plus") {
-                let sample = Server(name: "Server \(servers.count + 1)", host: "192.168.1.10", username: "deploy")
-                context.insert(sample)
-            }
-        }
+        .toolbar { Button("Add",systemImage: "plus") { isAdding = true }}
+        .sheet(isPresented: $isAdding) { ServerFormView(server: nil) }
+        .sheet(item: $editingServer) { server in ServerFormView(server: server)}
     }
 }
