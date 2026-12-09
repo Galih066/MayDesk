@@ -14,8 +14,26 @@ struct ServerListView: View {
     
     @State private var isAdding = false
     @State private var showDeleteAlert = false
+    @State private var showTestAlert = false
     @State private var editingServer: Server?
     @State private var deletingServer: Server?
+    @State private var testingServerID: PersistentIdentifier?
+    @State private var testMessage = ""
+    
+    private func testConnection (_ server: Server) async {
+        testingServerID = server.persistentModelID
+        
+        defer { testingServerID = nil }
+        
+        do {
+            let info = try await SSHService.testConnection(server)
+            testMessage = "Successfully connected\n\n\(info)"
+        } catch {
+            testMessage = "Connection failed\n\n\(error.localizedDescription)"
+        }
+        
+        showTestAlert = true
+    }
     
     var body: some View {
         List {
@@ -26,6 +44,15 @@ struct ServerListView: View {
                         Text("\(server.username)@\(server.host):@\(server.port)").font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer()
+                    
+                    if testingServerID == server.persistentModelID {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Button("Test", systemImage: "bolt.horizontal") {
+                            Task { await testConnection(server) }
+                        }
+                    }
+                    
                     Button("Edit", systemImage: "pencil") { editingServer = server }
                     Button("Delete", systemImage: "trash", role: .destructive) {
                         deletingServer = server
@@ -61,6 +88,11 @@ struct ServerListView: View {
             Button("Cancel", role: .cancel) { }
         } message: { server in
             Text("Server \(server.name) will deleted permanently")
+        }
+        .alert("Connection check", isPresented: $showTestAlert) {
+            Button("OK") { }
+        } message: {
+            Text(testMessage)
         }
     }
 }
