@@ -16,6 +16,7 @@ final class Server {
     var username: String
     var identityFile: String?
     var createdAt: Date
+    var credentialId: UUID = UUID()
     
     init(name: String, host: String, port: Int = 22, username: String, identityFile: String? = nil) {
         self.name = name
@@ -24,5 +25,6 @@ final class Server {
         self.username = username
         self.identityFile = identityFile
         self.createdAt = .now
+        self.credentialId = UUID()
     }
 }
