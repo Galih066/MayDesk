@@ -66,7 +66,7 @@ struct ServerListView: View {
                 )
             }
         }
-        .toolbar { Button("Add",systemImage: "plus") { isAdding = true }}
+        .toolbar { Button("Add Server", systemImage: "plus") { isAdding = true }.labelStyle(.titleAndIcon) }
         .sheet(isPresented: $isAdding) { ServerFormView(server: nil) }
         .sheet(item: $editingServer) { server in ServerFormView(server: server)}
         .alert("Are you sure delete this server?", isPresented: $showDeleteAlert, presenting: deletingServer) { server in
