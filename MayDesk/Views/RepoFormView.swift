@@ -14,8 +14,14 @@ struct RepoFormView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     
-    @State private var remoteURL = ""
-    @State private var name = ""
+    @State private var remoteURL: String
+    @State private var name: String
+    
+    init (repo: Repo?) {
+        self.repo = repo
+        _remoteURL = State(initialValue: repo?.remoteURL ?? "")
+        _name = State(initialValue: repo?.name ?? "")
+    }
     
     private var isValid: Bool {
         !remoteURL.trimmingCharacters(in: .whitespaces).isEmpty && !name.trimmingCharacters(in: .whitespaces).isEmpty
@@ -48,13 +54,7 @@ struct RepoFormView: View {
         }
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-            ToolbarItem(placement: .confirmationAction) { Button("Save") { save() } }
-        }
-        .onAppear {
-            if let repo {
-                repo.remoteURL = remoteURL
-                repo.name = name
-            }
+            ToolbarItem(placement: .confirmationAction) { Button("Save") { save() }.disabled(!isValid) }
         }
     }
 }
