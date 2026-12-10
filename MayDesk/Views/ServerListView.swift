@@ -8,6 +8,13 @@
 import SwiftUI
 import SwiftData
 
+private enum ConnectionStatus {
+    case unknown
+    case testing
+    case success
+    case failed(String)
+}
+
 struct ServerListView: View {
     @Query(sort: \Server.createdAt) private var servers: [Server]
     @Environment(\.modelContext) private var context
@@ -17,42 +24,24 @@ struct ServerListView: View {
     @State private var showTestAlert = false
     @State private var editingServer: Server?
     @State private var deletingServer: Server?
-    @State private var testingServerID: PersistentIdentifier?
-    @State private var testMessage = ""
+    @State private var statuses: [PersistentIdentifier: ConnectionStatus] = [:]
     
-    private func testConnection (_ server: Server) async {
-        testingServerID = server.persistentModelID
-        
-        defer { testingServerID = nil }
-        
-        do {
-            let info = try await SSHService.testConnection(server)
-            testMessage = "Successfully connected\n\n\(info)"
-        } catch {
-            testMessage = "Connection failed\n\n\(error.localizedDescription)"
-        }
-        
-        showTestAlert = true
-    }
     
     var body: some View {
         List {
             ForEach(servers) { server in
                 HStack {
+                    
+                    statusIndicator(for: server)
+                    
                     VStack(alignment: .leading) {
                         Text(server.name).font(.headline)
                         Text("\(server.username)@\(server.host):@\(server.port)").font(.caption).foregroundStyle(.secondary)
                     }
+                    
                     Spacer()
                     
-                    if testingServerID == server.persistentModelID {
-                        ProgressView().controlSize(.small)
-                    } else {
-                        Button("Test", systemImage: "bolt.horizontal") {
-                            Task { await testConnection(server) }
-                        }
-                    }
-                    
+                    Button("Test", systemImage: "bolt.horizontal") { Task { await testConnection(server) } }
                     Button("Edit", systemImage: "pencil") { editingServer = server }
                     Button("Delete", systemImage: "trash", role: .destructive) {
                         deletingServer = server
@@ -89,10 +78,38 @@ struct ServerListView: View {
         } message: { server in
             Text("Server \(server.name) will deleted permanently")
         }
-        .alert("Connection check", isPresented: $showTestAlert) {
-            Button("OK") { }
-        } message: {
-            Text(testMessage)
+    }
+    
+    @ViewBuilder
+    private func statusIndicator (for server: Server) -> some View {
+        Group {
+            switch statuses[server.persistentModelID] ?? .unknown {
+            case .unknown:
+                Circle().fill(.gray.opacity(0.4)).frame(width: 10, height: 10).help("Uncheck")
+            case .testing:
+                ProgressView().controlSize(.mini)
+            case .success:
+                Circle().fill(.green).frame(width: 10, height: 10).help("Connected")
+            case .failed(let message):
+                Circle().fill(.red).frame(width: 10, height: 10).help(message)
+            }
+        }
+    }
+    
+    private func isTesting (_ server: Server) -> Bool {
+        if case .testing = statuses[server.persistentModelID] { return true }
+        return false
+    }
+    
+    private func testConnection (_ server: Server) async {
+        let id = server.persistentModelID
+        statuses[id] = .testing
+        
+        do {
+            _ = try await SSHService.testConnection(server)
+            statuses[id] = .success
+        } catch {
+            statuses[id] = .failed(error.localizedDescription)
         }
     }
 }
