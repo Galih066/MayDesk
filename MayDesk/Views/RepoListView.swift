@@ -23,7 +23,7 @@ struct RepoListView: View {
                 HStack {
                     VStack(alignment: .leading) {
                         Text(repo.name).font(.headline)
-                        Text("\(repo.remoteURL) · \(repo.deployments.count) deploy location").font(.caption).foregroundStyle(.secondary)
+                        Text("\(repo.remoteURL) · \(repo.deployments.count) deploy \(repo.deployments.count == 1 ? "location" : "locations")").font(.caption).foregroundStyle(.secondary)
                     }
                     
                     Spacer()
@@ -52,7 +52,7 @@ struct RepoListView: View {
             Button("Delete", role: .destructive) { context.delete(repo) }
             Button("Cancel", role: .cancel) { }
         } message: { repo in
-            Text("Repository \"\(repo.name) along with deployment location will be deleted")
+            Text("Repository \"\(repo.name)\" along with its deployment locations will be deleted")
         }
     }
 }
