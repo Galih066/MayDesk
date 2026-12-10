@@ -14,7 +14,7 @@ struct MayDeskApp: App {
         WindowGroup {
             ContentView()
         }
-        .modelContainer(for: Server.self)
+        .modelContainer(for: [Server.self, Deployment.self, Repo.self])
         .defaultWindowPlacement { content, context in
             let defaultScreenNumb = 0.9
             let screen = context.defaultDisplay.visibleRect

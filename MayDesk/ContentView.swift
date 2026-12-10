@@ -38,5 +38,5 @@ struct ContentView: View {
 }
 
 #Preview {
-    ContentView().modelContainer(for: Server.self, inMemory: true)
+    ContentView().modelContainer(for: [Server.self, Deployment.self, Repo.self], inMemory: true)
 }
