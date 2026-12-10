@@ -14,6 +14,7 @@ final class Server {
     var host: String
     var port: Int
     var username: String
+    var projectsPath: String = ""
     var createdAt: Date
     var credentialId: UUID = UUID()
     
