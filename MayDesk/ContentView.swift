@@ -2,33 +2,34 @@ import SwiftUI
 import SwiftData
 
 enum Feature: String, CaseIterable, Identifiable {
-    case serverPage = "Initialization"
+    case repos = "Repo"
+    case servers = "Server"
 
     var id: String { rawValue }
-
-    var icon: String {
-        switch self {
-        case .serverPage: return "arrow.down.circle"
-        }
-    }
 }
 
 struct ContentView: View {
-    @State private var selected: Feature? = .serverPage
+    @State private var selected: Feature? = .repos
+    @State private var isInitializationExpanded = true
 
     var body: some View {
         NavigationSplitView {
             List(selection: $selected) {
-                ForEach(Feature.allCases) { feature in
-                    NavigationLink(value: feature) {
-                        Label(feature.rawValue, systemImage: feature.icon)
+                DisclosureGroup(isExpanded: $isInitializationExpanded) {
+                    ForEach(Feature.allCases) { feature in
+                        NavigationLink(value: feature) {
+                            SidebarSubmenuLabel(title: feature.rawValue)
+                        }
                     }
+                } label: {
+                    Label("Initialization", systemImage: "arrow.down.circle")
                 }
             }
             .navigationSplitViewColumnWidth(min: 180, ideal: 200)
         } detail: {
             switch selected {
-            case .serverPage: InitializationView()
+            case .repos: RepoListView()
+            case .servers: ServerListView()
             case nil:
                 Text("Henloo, hooman!").foregroundStyle(.secondary)
             }
