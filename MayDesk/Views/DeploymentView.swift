@@ -14,21 +14,30 @@ struct DeploymentView: View {
     private let columns = [GridItem(.adaptive(minimum: 220), spacing: 16)]
     
     var body: some View {
-        ScrollView {
-            LazyVGrid(columns: columns, spacing: 16) {
-                ForEach(repos) { repo in
-                    RepoCard(repo: repo)
+        NavigationStack {
+            ScrollView {
+                LazyVGrid(columns: columns, spacing: 16) {
+                    ForEach(repos) { repo in
+                        NavigationLink(value: repo) {
+                            RepoCard(repo: repo)
+                        }
+                        .buttonStyle(.plain)
+                        .pointerStyle(.link)
+                    }
+                }
+                .padding()
+            }
+            .overlay {
+                if repos.isEmpty {
+                    ContentUnavailableView(
+                        "There is no repository yet",
+                        systemImage: "shippingbox",
+                        description: Text("Add a repository from Initialization → Repo")
+                    )
                 }
             }
-            .padding()
-        }
-        .overlay {
-            if repos.isEmpty {
-                ContentUnavailableView(
-                    "There is no repository yet",
-                    systemImage: "shippingbox",
-                    description: Text("Add a repository from Initialization → Repo")
-                )
+            .navigationDestination(for: Repo.self) { repo in
+                RepoDeploymentView(repo: repo)
             }
         }
     }
@@ -73,6 +82,7 @@ private struct RepoCard: View {
         }
         .frame(maxWidth: .infinity, minHeight: 90, alignment: .topLeading)
         .padding(14)
+        .contentShape(.rect(cornerRadius: 12))
         .background(.fill.quaternary, in: .rect(cornerRadius: 12))
         .overlay {
             RoundedRectangle(cornerRadius: 12)

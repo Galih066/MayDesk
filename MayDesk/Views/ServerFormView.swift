@@ -19,6 +19,7 @@ struct ServerFormView: View {
     @State private var port = 22
     @State private var username = ""
     @State private var password = ""
+    @State private var projectsPath = ""
     
     private var isValid: Bool {
         !name.trimmingCharacters(in: .whitespaces).isEmpty
@@ -34,10 +35,12 @@ struct ServerFormView: View {
             server.host = host
             server.port = port
             server.username = username
+            server.projectsPath = projectsPath.trimmingCharacters(in: .whitespaces)
             
             KeychainService.save(password, for: server.credentialId.uuidString)
         } else {
             let newServer = Server(name: name, host: host, port: port, username: username)
+            newServer.projectsPath = projectsPath.trimmingCharacters(in: .whitespaces)
             context.insert(newServer)
             KeychainService.save(password, for: newServer.credentialId.uuidString)
         }
@@ -54,6 +57,14 @@ struct ServerFormView: View {
                 TextField("Username", text: $username, prompt: Text("deployment"))
                 TextField("Password", text: $password, prompt: Text("*******"))
             }
+            
+            Section {
+                TextField("Projects Path", text: $projectsPath, prompt: Text("/var/www/html"))
+            } footer: {
+                Text("Folder on this server where repositories are cloned. MayDesk looks for repositories inside it.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
         .formStyle(.grouped)
         .frame(width: 440)
@@ -67,6 +78,7 @@ struct ServerFormView: View {
                 host = server.host
                 port = server.port
                 username = server.username
+                projectsPath = server.projectsPath
                 password = KeychainService.read(for: server.credentialId.uuidString) ?? ""
             }
         }
