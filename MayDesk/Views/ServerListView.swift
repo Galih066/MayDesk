@@ -42,6 +42,7 @@ struct ServerListView: View {
                     Spacer()
                     
                     Button("Test", systemImage: "bolt.horizontal") { Task { await testConnection(server) } }
+                        .disabled(isTesting(server))
                         .pointerStyle(.link)
                     Button("Edit", systemImage: "pencil") { editingServer = server }
                         .pointerStyle(.link)
