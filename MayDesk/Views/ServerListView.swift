@@ -50,11 +50,6 @@ struct ServerListView: View {
                         showDeleteAlert = true
                     }
                     .pointerStyle(.link)
-                    .contextMenu {
-                        Button("Delete", role: .destructive) {
-                            context.delete(server)
-                        }
-                    }
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
