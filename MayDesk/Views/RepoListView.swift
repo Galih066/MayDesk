@@ -45,7 +45,7 @@ struct RepoListView: View {
                 ContentUnavailableView("There is no repository yet", systemImage: "shippingbox", description: Text("Click + to add new repository"))
             }
         }
-        .toolbar { Button("Add Repo", systemImage: "plus") { isAdding = true }.labelStyle(.titleAndIcon) }
+        .toolbar { Button("Add Repo", systemImage: "plus") { isAdding = true }.labelStyle(.titleAndIcon).pointingHandCursor() }
         .sheet (isPresented: $isAdding) { RepoFormView(repo: nil) }
         .sheet (item: $editingRepo) { repo in RepoFormView(repo: repo) }
         .alert ("Delete this repository?", isPresented: $showDeleteAlert, presenting: deletingRepo) { repo in
