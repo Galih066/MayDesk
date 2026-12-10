@@ -15,6 +15,7 @@ final class Server {
     var port: Int
     var username: String
     var projectsPath: String = ""
+    var useSudo: Bool = false
     var createdAt: Date
     var credentialId: UUID = UUID()
     

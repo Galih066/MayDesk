@@ -20,6 +20,7 @@ struct ServerFormView: View {
     @State private var username = ""
     @State private var password = ""
     @State private var projectsPath = ""
+    @State private var useSudo = false
     
     private var isValid: Bool {
         !name.trimmingCharacters(in: .whitespaces).isEmpty
@@ -36,11 +37,13 @@ struct ServerFormView: View {
             server.port = port
             server.username = username
             server.projectsPath = projectsPath.trimmingCharacters(in: .whitespaces)
+            server.useSudo = useSudo
             
             KeychainService.save(password, for: server.credentialId.uuidString)
         } else {
             let newServer = Server(name: name, host: host, port: port, username: username)
             newServer.projectsPath = projectsPath.trimmingCharacters(in: .whitespaces)
+            newServer.useSudo = useSudo
             context.insert(newServer)
             KeychainService.save(password, for: newServer.credentialId.uuidString)
         }
@@ -60,8 +63,9 @@ struct ServerFormView: View {
             
             Section {
                 TextField("Projects Path", text: $projectsPath, prompt: Text("/var/www/html"))
+                Toggle("Use sudo", isOn: $useSudo)
             } footer: {
-                Text("Folder on this server where repositories are cloned. MayDesk looks for repositories inside it.")
+                Text("Folder on this server where repositories are cloned. MayDesk looks for repositories inside it. Turn on Use sudo if the folder is only readable as root; MayDesk runs the scan with sudo using this user's password.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -79,6 +83,7 @@ struct ServerFormView: View {
                 port = server.port
                 username = server.username
                 projectsPath = server.projectsPath
+                useSudo = server.useSudo
                 password = KeychainService.read(for: server.credentialId.uuidString) ?? ""
             }
         }

@@ -11,10 +11,16 @@ import NIOCore
 
 enum SSHError: LocalizedError {
     case missingPassword
+    case sudoWrongPassword
+    case notSudoer
+    case sudoFailed(String)
     
     var errorDescription: String? {
         switch self {
             case .missingPassword: return "Password not saved on Keychain"
+            case .sudoWrongPassword: return "sudo rejected the password"
+            case .notSudoer: return "This user is not allowed to use sudo"
+            case .sudoFailed(let message): return message.isEmpty ? "sudo failed" : "sudo failed: \(message)"
         }
     }
 }
@@ -24,6 +30,7 @@ nonisolated struct SSHTarget: Sendable {
     let port: Int
     let username: String
     let credentialId: String
+    let useSudo: Bool
     
     @MainActor
     init (_ server: Server) {
@@ -31,17 +38,26 @@ nonisolated struct SSHTarget: Sendable {
         port = server.port
         username = server.username
         credentialId = server.credentialId.uuidString
+        useSudo = server.useSudo
     }
 }
 
 nonisolated enum SSHService {
-    @concurrent
-    static func connect (to target: SSHTarget) async throws -> SSHClient {
+    private static func password (for target: SSHTarget) throws -> String {
         guard let password = KeychainService.read(for: target.credentialId) else {
             throw SSHError.missingPassword
         }
-        
-        return try await SSHClient.connect(
+        return password
+    }
+    
+    @concurrent
+    static func connect (to target: SSHTarget) async throws -> SSHClient {
+        try await connect(to: target, password: password(for: target))
+    }
+    
+    @concurrent
+    private static func connect (to target: SSHTarget, password: String) async throws -> SSHClient {
+        try await SSHClient.connect(
             host: target.host,
             port: target.port,
             authenticationMethod: .passwordBased(username: target.username, password: password),
@@ -77,7 +93,8 @@ nonisolated enum SSHService {
         in projectsPath: String?,
         onScanning: @escaping @Sendable @MainActor () -> Void
     ) async throws -> ProjectScan {
-        let client = try await connect(to: target)
+        let password = try password(for: target)
+        let client = try await connect(to: target, password: password)
         
         do {
             try Task.checkCancellation()
@@ -88,14 +105,66 @@ nonisolated enum SSHService {
             }
             
             await onScanning()
-            let output = try await client.executeCommand(scanCommand(for: projectsPath))
+            let output = try await run(
+                scanCommand(for: projectsPath),
+                on: client,
+                sudoPassword: target.useSudo ? password : nil
+            )
             try await client.close()
             
-            return parseScan(String(buffer: output))
+            return parseScan(output)
         } catch {
             try? await client.close()
             throw error
         }
+    }
+    
+    private static func run (_ command: String, on client: SSHClient, sudoPassword: String?) async throws -> String {
+        guard let sudoPassword else {
+            return String(buffer: try await client.executeCommand(command))
+        }
+        
+        var stdout = ""
+        var stderr = ""
+        
+        do {
+            try await client.withExec("sudo -S -p '' -- \(command)") { inbound, outbound in
+                try await outbound.write(ByteBuffer(string: sudoPassword + "\n"))
+                
+                for try await chunk in inbound {
+                    switch chunk {
+                    case .stdout(let buffer):
+                        stdout += String(buffer: buffer)
+                    case .stderr(let buffer):
+                        stderr += String(buffer: buffer)
+                        if stderr.contains("Sorry, try again") || stderr.localizedCaseInsensitiveContains("incorrect password") {
+                            throw SSHError.sudoWrongPassword
+                        }
+                    }
+                }
+            }
+        } catch let error as SSHClient.CommandFailed {
+            throw sudoError(from: stderr) ?? error
+        } catch let error as ChannelError {
+            switch error {
+            case .alreadyClosed, .inputClosed, .outputClosed, .eof, .ioOnClosedChannel:
+                if stdout.isEmpty, let sudoError = sudoError(from: stderr) {
+                    throw sudoError
+                }
+            default:
+                throw error
+            }
+        }
+        
+        return stdout
+    }
+    
+    private static func sudoError (from stderr: String) -> SSHError? {
+        if stderr.contains("not in the sudoers") || stderr.contains("is not allowed to") {
+            return .notSudoer
+        }
+        let message = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+        return message.isEmpty ? nil : .sudoFailed(message)
     }
     
     private static let missingDirectoryMarker = "__MAYDESK_NO_DIR__"
