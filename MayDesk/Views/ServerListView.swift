@@ -21,7 +21,6 @@ struct ServerListView: View {
     
     @State private var isAdding = false
     @State private var showDeleteAlert = false
-    @State private var showTestAlert = false
     @State private var editingServer: Server?
     @State private var deletingServer: Server?
     @State private var statuses: [PersistentIdentifier: ConnectionStatus] = [:]
@@ -75,7 +74,7 @@ struct ServerListView: View {
             }
             Button("Cancel", role: .cancel) { }
         } message: { server in
-            Text("Server \(server.name) will deleted permanently")
+            Text("Server \(server.name) will be deleted permanently")
         }
     }
     
@@ -84,7 +83,7 @@ struct ServerListView: View {
         Group {
             switch statuses[server.persistentModelID] ?? .unknown {
             case .unknown:
-                Circle().fill(.gray.opacity(0.4)).frame(width: 10, height: 10).help("Uncheck")
+                Circle().fill(.gray.opacity(0.4)).frame(width: 10, height: 10).help("Not checked")
             case .testing:
                 ProgressView().controlSize(.mini)
             case .success:
