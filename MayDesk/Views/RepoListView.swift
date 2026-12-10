@@ -29,10 +29,12 @@ struct RepoListView: View {
                     Spacer()
                     
                     Button("Edit", systemImage: "pencil") { editingRepo = repo }
+                        .pointerStyle(.link)
                     Button("Delete", systemImage: "trash", role: .destructive) {
                         deletingRepo = repo
                         showDeleteAlert = true
                     }
+                    .pointerStyle(.link)
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)

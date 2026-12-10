@@ -7,7 +7,6 @@
 
 import SwiftUI
 
-/// Shared label for every sidebar submenu, so submenus stay visually lighter than their parent menu.
 struct SidebarSubmenuLabel: View {
     let title: String
 
@@ -19,5 +18,8 @@ struct SidebarSubmenuLabel: View {
                 .font(.system(size: 5))
                 .foregroundStyle(.secondary)
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(.rect)
+        .pointerStyle(.link)
     }
 }

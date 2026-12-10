@@ -42,11 +42,14 @@ struct ServerListView: View {
                     Spacer()
                     
                     Button("Test", systemImage: "bolt.horizontal") { Task { await testConnection(server) } }
+                        .pointerStyle(.link)
                     Button("Edit", systemImage: "pencil") { editingServer = server }
+                        .pointerStyle(.link)
                     Button("Delete", systemImage: "trash", role: .destructive) {
                         deletingServer = server
                         showDeleteAlert = true
                     }
+                    .pointerStyle(.link)
                     .contextMenu {
                         Button("Delete", role: .destructive) {
                             context.delete(server)

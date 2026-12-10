@@ -23,6 +23,9 @@ struct ContentView: View {
                     }
                 } label: {
                     Label("Initialization", systemImage: "arrow.down.circle")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(.rect)
+                        .pointerStyle(.link)
                 }
             }
             .navigationSplitViewColumnWidth(min: 180, ideal: 200)
