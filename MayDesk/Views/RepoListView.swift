@@ -40,7 +40,7 @@ struct RepoListView: View {
         }
         .overlay {
             if repos.isEmpty {
-                ContentUnavailableView("There is no repository yet", systemImage: "shippingBox", description: Text("Click + to add new repository"))
+                ContentUnavailableView("There is no repository yet", systemImage: "shippingbox", description: Text("Click + to add new repository"))
             }
         }
         .toolbar { Button("Add", systemImage: "plus") { isAdding = true } }
