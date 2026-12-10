@@ -24,22 +24,54 @@ struct ServerListView: View {
     @State private var editingServer: Server?
     @State private var deletingServer: Server?
     @State private var statuses: [PersistentIdentifier: ConnectionStatus] = [:]
+    @State private var searchText = ""
     
+    private var filteredServers: [Server] {
+        let query = searchText.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return servers }
+        
+        return servers.filter { server in
+            server.name.localizedStandardContains(query)
+                || server.host.localizedStandardContains(query)
+                || server.username.localizedStandardContains(query)
+        }
+    }
     
     var body: some View {
-        List {
-            ForEach(servers) { server in
-                HStack {
-                    
-                    statusIndicator(for: server)
-                    
-                    VStack(alignment: .leading) {
-                        Text(server.name).font(.headline)
-                        Text("\(server.username)@\(server.host):\(server.port)").font(.caption).foregroundStyle(.secondary)
-                    }
-                    
-                    Spacer()
-                    
+        Table(filteredServers) {
+            TableColumn("") { server in
+                statusIndicator(for: server)
+                    .frame(maxWidth: .infinity)
+            }
+            .width(24)
+            
+            TableColumn("Name") { server in
+                Text(server.name).fontWeight(.medium)
+            }
+            .width(min: 120, ideal: 180)
+            
+            TableColumn("Host") { server in
+                Text(server.host)
+            }
+            .width(min: 120, ideal: 160)
+            
+            TableColumn("Port") { server in
+                Text(String(server.port)).monospacedDigit()
+            }
+            .width(min: 40, ideal: 60)
+            
+            TableColumn("User") { server in
+                Text(server.username)
+            }
+            .width(min: 80, ideal: 120)
+            
+            TableColumn("Deploy") { server in
+                Text("\(server.deployments.count)").monospacedDigit()
+            }
+            .width(min: 50, ideal: 60)
+            
+            TableColumn("") { server in
+                HStack(spacing: 8) {
                     Button("Test", systemImage: "bolt.horizontal") { Task { await testConnection(server) } }
                         .disabled(isTesting(server))
                         .pointerStyle(.link)
@@ -53,7 +85,9 @@ struct ServerListView: View {
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
+            .width(90)
         }
         .overlay {
             if servers.isEmpty {
@@ -62,8 +96,11 @@ struct ServerListView: View {
                     systemImage: "server.rack",
                     description: Text("Click + to add server")
                 )
+            } else if filteredServers.isEmpty {
+                ContentUnavailableView.search(text: searchText)
             }
         }
+        .searchable(text: $searchText, prompt: "Search name, host, or username")
         .toolbar { Button("Add Server", systemImage: "plus") { isAdding = true }.labelStyle(.titleAndIcon).pointingHandCursor() }
         .sheet(isPresented: $isAdding) { ServerFormView(server: nil) }
         .sheet(item: $editingServer) { server in ServerFormView(server: server)}
