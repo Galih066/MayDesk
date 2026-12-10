@@ -70,4 +70,76 @@ nonisolated enum SSHService {
             throw error
         }
     }
+    
+    @concurrent
+    static func scanProjects (
+        _ target: SSHTarget,
+        in projectsPath: String?,
+        onScanning: @escaping @Sendable @MainActor () -> Void
+    ) async throws -> ProjectScan {
+        let client = try await connect(to: target)
+        
+        do {
+            try Task.checkCancellation()
+            
+            guard let projectsPath else {
+                try await client.close()
+                return .connected
+            }
+            
+            await onScanning()
+            let output = try await client.executeCommand(scanCommand(for: projectsPath))
+            try await client.close()
+            
+            return parseScan(String(buffer: output))
+        } catch {
+            try? await client.close()
+            throw error
+        }
+    }
+    
+    private static let missingDirectoryMarker = "__MAYDESK_NO_DIR__"
+    
+    private static func scanCommand (for projectsPath: String) -> String {
+        let script = """
+        cd -- "$1" 2>/dev/null || { echo "\(missingDirectoryMarker)"; exit 0; }
+        for d in */; do
+          [ -d "$d.git" ] || continue
+          u=$(git -C "$d" -c safe.directory="*" config --get remote.origin.url 2>/dev/null)
+          printf "%s\\t%s\\n" "$PWD/${d%/}" "$u"
+        done
+        exit 0
+        """
+        return "sh -c \(shellQuoted(script)) sh \(shellQuoted(projectsPath))"
+    }
+    
+    private static func shellQuoted (_ value: String) -> String {
+        "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+    
+    private static func parseScan (_ output: String) -> ProjectScan {
+        let lines = output.split(whereSeparator: \.isNewline).map(String.init)
+        
+        if lines.contains(missingDirectoryMarker) {
+            return .missingDirectory
+        }
+        
+        let repos = lines.compactMap { line -> DiscoveredRepo? in
+            let parts = line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
+            guard let path = parts.first, !path.isEmpty else { return nil }
+            return DiscoveredRepo(path: String(path), remoteURL: parts.count > 1 ? String(parts[1]) : "")
+        }
+        return .repos(repos)
+    }
+}
+
+nonisolated struct DiscoveredRepo: Sendable {
+    let path: String
+    let remoteURL: String
+}
+
+nonisolated enum ProjectScan: Sendable {
+    case connected
+    case missingDirectory
+    case repos([DiscoveredRepo])
 }
