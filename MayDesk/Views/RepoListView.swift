@@ -16,18 +16,40 @@ struct RepoListView: View {
     @State private var editingRepo: Repo?
     @State private var deletingRepo: Repo?
     @State private var showDeleteAlert = false
+    @State private var searchText = ""
+    
+    private var filteredRepos: [Repo] {
+        let query = searchText.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return repos }
+        
+        return repos.filter { repo in
+            repo.name.localizedStandardContains(query)
+                || repo.remoteURL.localizedStandardContains(query)
+        }
+    }
     
     var body: some View {
-        List {
-            ForEach(repos) { repo in
-                HStack {
-                    VStack(alignment: .leading) {
-                        Text(repo.name).font(.headline)
-                        Text("\(repo.remoteURL) · \(repo.deployments.count) deploy \(repo.deployments.count == 1 ? "location" : "locations")").font(.caption).foregroundStyle(.secondary)
-                    }
-                    
-                    Spacer()
-                    
+        Table(filteredRepos) {
+            TableColumn("Name") { repo in
+                Text(repo.name).fontWeight(.medium)
+            }
+            .width(min: 120, ideal: 180)
+            
+            TableColumn("Remote URL") { repo in
+                Text(repo.remoteURL)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .help(repo.remoteURL)
+            }
+            .width(min: 200, ideal: 340)
+            
+            TableColumn("Deploy") { repo in
+                Text("\(repo.deployments.count)").monospacedDigit()
+            }
+            .width(min: 50, ideal: 60)
+            
+            TableColumn("") { repo in
+                HStack(spacing: 8) {
                     Button("Edit", systemImage: "pencil") { editingRepo = repo }
                         .pointerStyle(.link)
                     Button("Delete", systemImage: "trash", role: .destructive) {
@@ -38,13 +60,18 @@ struct RepoListView: View {
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(.borderless)
+                .frame(maxWidth: .infinity, alignment: .trailing)
             }
+            .width(64)
         }
         .overlay {
             if repos.isEmpty {
                 ContentUnavailableView("There is no repository yet", systemImage: "shippingbox", description: Text("Click + to add new repository"))
+            } else if filteredRepos.isEmpty {
+                ContentUnavailableView.search(text: searchText)
             }
         }
+        .searchable(text: $searchText, prompt: "Search name or remote URL")
         .toolbar { Button("Add Repo", systemImage: "plus") { isAdding = true }.labelStyle(.titleAndIcon).pointingHandCursor() }
         .sheet (isPresented: $isAdding) { RepoFormView(repo: nil) }
         .sheet (item: $editingRepo) { repo in RepoFormView(repo: repo) }
