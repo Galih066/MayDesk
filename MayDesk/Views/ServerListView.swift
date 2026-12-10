@@ -15,6 +15,20 @@ private enum ConnectionStatus {
     case failed(String)
 }
 
+@Observable
+private final class ConnectionStatusStore {
+    var statuses: [PersistentIdentifier: ConnectionStatus] = [:]
+    
+    func status (for id: PersistentIdentifier) -> ConnectionStatus {
+        statuses[id] ?? .unknown
+    }
+    
+    func isTesting (_ id: PersistentIdentifier) -> Bool {
+        if case .testing = status(for: id) { return true }
+        return false
+    }
+}
+
 struct ServerListView: View {
     @Query(sort: \Server.createdAt) private var servers: [Server]
     @Environment(\.modelContext) private var context
@@ -23,7 +37,7 @@ struct ServerListView: View {
     @State private var showDeleteAlert = false
     @State private var editingServer: Server?
     @State private var deletingServer: Server?
-    @State private var statuses: [PersistentIdentifier: ConnectionStatus] = [:]
+    @State private var statusStore = ConnectionStatusStore()
     @State private var searchText = ""
     
     private var filteredServers: [Server] {
@@ -40,7 +54,7 @@ struct ServerListView: View {
     var body: some View {
         Table(filteredServers) {
             TableColumn("") { server in
-                statusIndicator(for: server)
+                StatusIndicator(store: statusStore, id: server.persistentModelID)
                     .frame(maxWidth: .infinity)
             }
             .width(24)
@@ -72,9 +86,9 @@ struct ServerListView: View {
             
             TableColumn("") { server in
                 HStack(spacing: 8) {
-                    Button("Test", systemImage: "bolt.horizontal") { Task { await testConnection(server) } }
-                        .disabled(isTesting(server))
-                        .pointerStyle(.link)
+                    TestButton(store: statusStore, id: server.persistentModelID) {
+                        Task { await testConnection(server) }
+                    }
                     Button("Edit", systemImage: "pencil") { editingServer = server }
                         .pointerStyle(.link)
                     Button("Delete", systemImage: "trash", role: .destructive) {
@@ -115,36 +129,45 @@ struct ServerListView: View {
         }
     }
     
-    @ViewBuilder
-    private func statusIndicator (for server: Server) -> some View {
-        Group {
-            switch statuses[server.persistentModelID] ?? .unknown {
-            case .unknown:
-                Circle().fill(.gray.opacity(0.4)).frame(width: 10, height: 10).help("Not checked")
-            case .testing:
-                ProgressView().controlSize(.mini)
-            case .success:
-                Circle().fill(.green).frame(width: 10, height: 10).help("Connected")
-            case .failed(let message):
-                Circle().fill(.red).frame(width: 10, height: 10).help(message)
-            }
-        }
-    }
-    
-    private func isTesting (_ server: Server) -> Bool {
-        if case .testing = statuses[server.persistentModelID] { return true }
-        return false
-    }
-    
     private func testConnection (_ server: Server) async {
         let id = server.persistentModelID
-        statuses[id] = .testing
+        statusStore.statuses[id] = .testing
         
         do {
             _ = try await SSHService.testConnection(server)
-            statuses[id] = .success
+            statusStore.statuses[id] = .success
         } catch {
-            statuses[id] = .failed(error.localizedDescription)
+            statusStore.statuses[id] = .failed(error.localizedDescription)
         }
+    }
+}
+
+private struct StatusIndicator: View {
+    let store: ConnectionStatusStore
+    let id: PersistentIdentifier
+    
+    var body: some View {
+        switch store.status(for: id) {
+        case .unknown:
+            Circle().fill(.gray.opacity(0.4)).frame(width: 10, height: 10).help("Not checked")
+        case .testing:
+            ProgressView().controlSize(.mini)
+        case .success:
+            Circle().fill(.green).frame(width: 10, height: 10).help("Connected")
+        case .failed(let message):
+            Circle().fill(.red).frame(width: 10, height: 10).help(message)
+        }
+    }
+}
+
+private struct TestButton: View {
+    let store: ConnectionStatusStore
+    let id: PersistentIdentifier
+    let action: () -> Void
+    
+    var body: some View {
+        Button("Test", systemImage: "bolt.horizontal", action: action)
+            .disabled(store.isTesting(id))
+            .pointerStyle(.link)
     }
 }

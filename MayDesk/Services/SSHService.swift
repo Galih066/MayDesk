@@ -19,23 +19,45 @@ enum SSHError: LocalizedError {
     }
 }
 
-enum SSHService {
-    static func connect (to server: Server) async throws -> SSHClient {
-        guard let password = KeychainService.read(for: server.credentialId.uuidString) else {
+nonisolated struct SSHTarget: Sendable {
+    let host: String
+    let port: Int
+    let username: String
+    let credentialId: String
+    
+    @MainActor
+    init (_ server: Server) {
+        host = server.host
+        port = server.port
+        username = server.username
+        credentialId = server.credentialId.uuidString
+    }
+}
+
+nonisolated enum SSHService {
+    @concurrent
+    static func connect (to target: SSHTarget) async throws -> SSHClient {
+        guard let password = KeychainService.read(for: target.credentialId) else {
             throw SSHError.missingPassword
         }
         
         return try await SSHClient.connect(
-            host: server.host,
-            port: server.port,
-            authenticationMethod: .passwordBased(username: server.username, password: password),
+            host: target.host,
+            port: target.port,
+            authenticationMethod: .passwordBased(username: target.username, password: password),
             hostKeyValidator: .acceptAnything(),
             reconnect: .never
         )
     }
     
+    @MainActor
     static func testConnection (_ server: Server) async throws -> String {
-        let client = try await connect(to: server)
+        try await testConnection(SSHTarget(server))
+    }
+    
+    @concurrent
+    static func testConnection (_ target: SSHTarget) async throws -> String {
+        let client = try await connect(to: target)
         
         do {
             let output = try await client.executeCommand("whoami && hostname", mergeStreams: true)

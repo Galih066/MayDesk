@@ -8,7 +8,7 @@
 import Foundation
 import Security
 
-enum KeychainService {
+nonisolated enum KeychainService {
     private static let service = "maydesk-org.MayDesk.server"
     private static func baseQuery(_ account: String) -> [String: Any] {
         [
