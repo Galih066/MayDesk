@@ -28,7 +28,7 @@ struct ContentView: View {
             .navigationSplitViewColumnWidth(min: 180, ideal: 200)
         } detail: {
             switch selected {
-            case .serverPage: ServerListView()
+            case .serverPage: InitializationView()
             case nil:
                 Text("Henloo, hooman!").foregroundStyle(.secondary)
             }
