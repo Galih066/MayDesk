@@ -17,6 +17,9 @@ final class Server {
     var createdAt: Date
     var credentialId: UUID = UUID()
     
+    @Relationship(deleteRule: .cascade, inverse: \Deployment.server)
+    var deployments: [Deployment] = []
+    
     init(name: String, host: String, port: Int = 22, username: String) {
         self.name = name
         self.host = host
