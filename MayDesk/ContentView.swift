@@ -2,7 +2,7 @@ import SwiftUI
 import SwiftData
 
 enum Feature: String, CaseIterable, Identifiable {
-    case serverPage = "Server List"
+    case serverPage = "Initialization"
 
     var id: String { rawValue }
 
