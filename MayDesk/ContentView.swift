@@ -3,6 +3,7 @@ import SwiftData
 
 enum Feature: String, CaseIterable, Identifiable {
     case dashboard = "Dashboard"
+    case deployment = "Deployment"
     case repos = "Repo"
     case servers = "Server"
 
@@ -25,6 +26,13 @@ struct ContentView: View {
                         .pointerStyle(.link)
                 }
 
+                NavigationLink(value: Feature.deployment) {
+                    Label(Feature.deployment.rawValue, systemImage: "paperplane")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(.rect)
+                        .pointerStyle(.link)
+                }
+
                 DisclosureGroup(isExpanded: $isInitializationExpanded) {
                     ForEach(Feature.initialization) { feature in
                         NavigationLink(value: feature) {
@@ -42,6 +50,7 @@ struct ContentView: View {
         } detail: {
             switch selected {
             case .dashboard, nil: DashboardView()
+            case .deployment: DeploymentView()
             case .repos: RepoListView()
             case .servers: ServerListView()
             }
