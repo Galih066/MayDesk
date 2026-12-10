@@ -30,8 +30,7 @@ struct ContentView: View {
             switch selected {
             case .serverPage: ServerListView()
             case nil:
-                Text("Pilih fitur di sidebar")
-                    .foregroundStyle(.secondary)
+                Text("Henloo, hooman!").foregroundStyle(.secondary)
             }
         }
     }
