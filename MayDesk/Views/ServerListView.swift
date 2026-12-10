@@ -36,7 +36,7 @@ struct ServerListView: View {
                     
                     VStack(alignment: .leading) {
                         Text(server.name).font(.headline)
-                        Text("\(server.username)@\(server.host):@\(server.port)").font(.caption).foregroundStyle(.secondary)
+                        Text("\(server.username)@\(server.host):\(server.port)").font(.caption).foregroundStyle(.secondary)
                     }
                     
                     Spacer()
