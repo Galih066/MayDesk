@@ -108,7 +108,7 @@ struct ServerListView: View {
                 ContentUnavailableView(
                     "There is no server's data yet",
                     systemImage: "server.rack",
-                    description: Text("Click + to add server")
+                    description: Text("Click Add Server to add a server")
                 )
             } else if filteredServers.isEmpty {
                 ContentUnavailableView.search(text: searchText)
@@ -118,7 +118,7 @@ struct ServerListView: View {
         .toolbar { Button("Add Server", systemImage: "plus") { isAdding = true }.labelStyle(.titleAndIcon).pointingHandCursor() }
         .sheet(isPresented: $isAdding) { ServerFormView(server: nil) }
         .sheet(item: $editingServer) { server in ServerFormView(server: server)}
-        .alert("Are you sure delete this server?", isPresented: $showDeleteAlert, presenting: deletingServer) { server in
+        .alert("Are you sure you want to delete this server?", isPresented: $showDeleteAlert, presenting: deletingServer) { server in
             Button("Delete", role: .destructive) {
                 KeychainService.delete(for: server.credentialId.uuidString)
                 context.delete(server)

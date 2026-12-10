@@ -66,7 +66,7 @@ struct RepoListView: View {
         }
         .overlay {
             if repos.isEmpty {
-                ContentUnavailableView("There is no repository yet", systemImage: "shippingbox", description: Text("Click + to add new repository"))
+                ContentUnavailableView("There is no repository yet", systemImage: "shippingbox", description: Text("Click Add Repo to add a repository"))
             } else if filteredRepos.isEmpty {
                 ContentUnavailableView.search(text: searchText)
             }
@@ -75,7 +75,7 @@ struct RepoListView: View {
         .toolbar { Button("Add Repo", systemImage: "plus") { isAdding = true }.labelStyle(.titleAndIcon).pointingHandCursor() }
         .sheet (isPresented: $isAdding) { RepoFormView(repo: nil) }
         .sheet (item: $editingRepo) { repo in RepoFormView(repo: repo) }
-        .alert ("Delete this repository?", isPresented: $showDeleteAlert, presenting: deletingRepo) { repo in
+        .alert ("Are you sure you want to delete this repository?", isPresented: $showDeleteAlert, presenting: deletingRepo) { repo in
             Button("Delete", role: .destructive) { context.delete(repo) }
             Button("Cancel", role: .cancel) { }
         } message: { repo in
