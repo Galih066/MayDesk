@@ -30,4 +30,24 @@ final class Repo {
         
         return last.hasSuffix(".git") ? String(last.dropLast(4)) : last
     }
+    
+    static func normalizedRemote (_ url: String) -> String {
+        var value = url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        
+        if let scheme = value.range(of: "://") {
+            value = String(value[scheme.upperBound...])
+        }
+        if let at = value.firstIndex(of: "@"), at < (value.firstIndex(of: "/") ?? value.endIndex) {
+            value = String(value[value.index(after: at)...])
+        }
+        
+        value = value.replacingOccurrences(of: ":", with: "/")
+        while value.hasSuffix("/") {
+            value.removeLast()
+        }
+        if value.hasSuffix(".git") {
+            value.removeLast(4)
+        }
+        return value
+    }
 }
