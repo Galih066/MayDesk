@@ -2,21 +2,31 @@ import SwiftUI
 import SwiftData
 
 enum Feature: String, CaseIterable, Identifiable {
+    case dashboard = "Dashboard"
     case repos = "Repo"
     case servers = "Server"
 
     var id: String { rawValue }
+
+    static let initialization: [Feature] = [.repos, .servers]
 }
 
 struct ContentView: View {
-    @State private var selected: Feature? = .repos
+    @State private var selected: Feature? = .dashboard
     @State private var isInitializationExpanded = true
 
     var body: some View {
         NavigationSplitView {
             List(selection: $selected) {
+                NavigationLink(value: Feature.dashboard) {
+                    Label(Feature.dashboard.rawValue, systemImage: "square.grid.2x2")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(.rect)
+                        .pointerStyle(.link)
+                }
+
                 DisclosureGroup(isExpanded: $isInitializationExpanded) {
-                    ForEach(Feature.allCases) { feature in
+                    ForEach(Feature.initialization) { feature in
                         NavigationLink(value: feature) {
                             SidebarSubmenuLabel(title: feature.rawValue)
                         }
@@ -31,10 +41,9 @@ struct ContentView: View {
             .navigationSplitViewColumnWidth(min: 180, ideal: 200)
         } detail: {
             switch selected {
+            case .dashboard, nil: DashboardView()
             case .repos: RepoListView()
             case .servers: ServerListView()
-            case nil:
-                Text("Henloo, hooman!").foregroundStyle(.secondary)
             }
         }
     }
