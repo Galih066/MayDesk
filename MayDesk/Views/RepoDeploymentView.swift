@@ -21,9 +21,26 @@ private enum DiscoveryStatus {
 @Observable
 private final class DiscoveryStore {
     var statuses: [PersistentIdentifier: DiscoveryStatus] = [:]
+    @ObservationIgnored var tasks: [PersistentIdentifier: Task<Void, Never>] = [:]
     
     func status (for id: PersistentIdentifier) -> DiscoveryStatus {
         statuses[id] ?? .waiting
+    }
+    
+    func isBusy (_ id: PersistentIdentifier) -> Bool {
+        switch status(for: id) {
+        case .connecting, .scanning: return true
+        default: return false
+        }
+    }
+    
+    var isAnyBusy: Bool {
+        statuses.keys.contains { isBusy($0) }
+    }
+    
+    func cancelAll () {
+        tasks.values.forEach { $0.cancel() }
+        tasks.removeAll()
     }
 }
 
@@ -57,6 +74,14 @@ struct RepoDeploymentView: View {
                 DiscoveryDetail(store: store, id: server.persistentModelID)
             }
             .width(min: 220, ideal: 360)
+            
+            TableColumn("") { server in
+                RescanButton(store: store, id: server.persistentModelID) {
+                    start(server.persistentModelID, rescan: true)
+                }
+                .frame(maxWidth: .infinity)
+            }
+            .width(32)
         }
         .overlay {
             if servers.isEmpty {
@@ -68,25 +93,35 @@ struct RepoDeploymentView: View {
             }
         }
         .navigationTitle(repo.name)
-        .task { await checkAllServers() }
+        .toolbar {
+            Button("Rescan All", systemImage: "arrow.clockwise") { startAll(rescan: true) }
+                .labelStyle(.iconOnly)
+                .help("Rescan all servers")
+                .disabled(servers.isEmpty || store.isAnyBusy)
+                .pointingHandCursor()
+        }
+        .onAppear { startAll(rescan: false) }
+        .onDisappear { store.cancelAll() }
     }
     
-    private func checkAllServers () async {
-        let ids = servers.map(\.persistentModelID)
-        
-        await withTaskGroup(of: Void.self) { group in
-            for id in ids {
-                group.addTask { await check(id) }
-            }
+    private func startAll (rescan: Bool) {
+        for server in servers {
+            start(server.persistentModelID, rescan: rescan)
         }
     }
     
-    private func check (_ id: PersistentIdentifier) async {
+    private func start (_ id: PersistentIdentifier, rescan: Bool) {
+        store.tasks[id]?.cancel()
+        store.tasks[id] = Task { await check(id, rescan: rescan) }
+    }
+    
+    private func check (_ id: PersistentIdentifier, rescan: Bool) async {
         guard let server = servers.first(where: { $0.persistentModelID == id }) else { return }
         
         let target = SSHTarget(server)
         let projectsPath = server.projectsPath.trimmingCharacters(in: .whitespaces)
-        let knownPaths = repo.deployments.filter { $0.server === server }.map(\.path)
+        let savedDeployments = repo.deployments.filter { $0.server === server }
+        let knownPaths = rescan ? [] : savedDeployments.map(\.path)
         let pathToScan: String? = knownPaths.isEmpty && !projectsPath.isEmpty ? projectsPath : nil
         let store = store
         
@@ -113,6 +148,8 @@ struct RepoDeploymentView: View {
                 let matches = repos
                     .filter { Repo.normalizedRemote($0.remoteURL) == wanted }
                     .map(\.path)
+                
+                savedDeployments.forEach(context.delete)
                 
                 if matches.isEmpty {
                     store.statuses[id] = .notFound(projectsPath)
@@ -182,5 +219,20 @@ private struct DiscoveryDetail: View {
                 .lineLimit(1)
                 .help(message)
         }
+    }
+}
+
+private struct RescanButton: View {
+    let store: DiscoveryStore
+    let id: PersistentIdentifier
+    let action: () -> Void
+    
+    var body: some View {
+        Button("Rescan", systemImage: "arrow.clockwise", action: action)
+            .labelStyle(.iconOnly)
+            .buttonStyle(.borderless)
+            .help("Rescan this server")
+            .disabled(store.isBusy(id))
+            .pointerStyle(.link)
     }
 }
