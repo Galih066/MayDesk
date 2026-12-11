@@ -22,5 +22,9 @@ struct MayDeskApp: App {
             
             return WindowPlacement(.center, size: size)
         }
+        
+        Settings {
+            SettingsView()
+        }
     }
 }

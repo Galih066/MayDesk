@@ -46,6 +46,18 @@ struct ContentView: View {
                         .pointerStyle(.link)
                 }
             }
+            .safeAreaInset(edge: .bottom) {
+                SettingsLink {
+                    Label("Settings", systemImage: "gearshape")
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 12)
+                .pointerStyle(.link)
+            }
             .navigationSplitViewColumnWidth(min: 180, ideal: 200)
         } detail: {
             switch selected {
