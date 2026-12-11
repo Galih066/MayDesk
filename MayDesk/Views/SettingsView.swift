@@ -81,6 +81,7 @@ struct SettingsView: View {
             KeychainService.save(newToken, for: GitHubService.tokenAccount)
             hasSavedToken = true
             token = ""
+            NotificationCenter.default.post(name: .gitHubTokenDidChange, object: nil)
         }
     }
     
@@ -99,5 +100,6 @@ struct SettingsView: View {
         hasSavedToken = false
         token = ""
         status = .notSet
+        NotificationCenter.default.post(name: .gitHubTokenDidChange, object: nil)
     }
 }
