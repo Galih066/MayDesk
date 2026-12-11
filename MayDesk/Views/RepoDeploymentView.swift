@@ -133,6 +133,13 @@ private final class DiscoveryStore {
     }
 }
 
+private enum RepoSection: String, CaseIterable, Identifiable {
+    case deploy = "Deploy"
+    case environment = "Environment"
+    
+    var id: String { rawValue }
+}
+
 struct RepoDeploymentView: View {
     let repo: Repo
     
@@ -142,12 +149,65 @@ struct RepoDeploymentView: View {
     @State private var store = DiscoveryStore()
     @State private var selection: Server.ID?
     @State private var showMultiDeploy = false
+    @State private var section: RepoSection = .deploy
     
     private var selectedServer: Server? {
         servers.first { $0.id == selection }
     }
     
     var body: some View {
+        Group {
+            switch section {
+            case .deploy: deployContent
+            case .environment: EnvironmentView(locations: envLocations)
+            }
+        }
+        .navigationTitle(repo.name)
+        .toolbar {
+            ToolbarItem(placement: .principal) {
+                Picker("Section", selection: $section) {
+                    ForEach(RepoSection.allCases) { section in
+                        Text(section.rawValue).tag(section)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .pointerStyle(.link)
+            }
+            ToolbarItemGroup(placement: .primaryAction) {
+                if section == .deploy {
+                    Button("Pull & Restart…", systemImage: "arrow.down.circle") { showMultiDeploy = true }
+                        .labelStyle(.titleAndIcon)
+                        .help("Pull & Restart several servers")
+                        .disabled(store.isAnyBusy || deployCandidates.isEmpty)
+                        .pointingHandCursor()
+                }
+                Button("Rescan All", systemImage: "arrow.clockwise") { startAll(rescan: true) }
+                    .labelStyle(.iconOnly)
+                    .help("Rescan all servers")
+                    .disabled(servers.isEmpty || store.isAnyBusy)
+                    .pointingHandCursor()
+            }
+        }
+        .sheet(isPresented: $showMultiDeploy) {
+            MultiDeploySheet(
+                repoName: repo.name,
+                candidates: deployCandidates,
+                commands: repo.additionalCommands,
+                onFinish: { startAll(rescan: false) }
+            )
+        }
+        .onAppear { startAll(rescan: false) }
+        .onDisappear { store.cancelAll() }
+        .task {
+            for await _ in NotificationCenter.default.notifications(named: .gitHubTokenDidChange) {
+                refreshGitHubStatus()
+            }
+        }
+    }
+    
+    private var deployContent: some View {
         Table(servers, selection: $selection) {
             TableColumn("") { server in
                 DiscoveryIndicator(store: store, id: server.persistentModelID)
@@ -216,32 +276,34 @@ struct RepoDeploymentView: View {
                     .inspectorColumnWidth(min: 260, ideal: 300, max: 420)
             }
         }
-        .navigationTitle(repo.name)
-        .toolbar {
-            Button("Pull & Restart…", systemImage: "arrow.down.circle") { showMultiDeploy = true }
-                .labelStyle(.titleAndIcon)
-                .help("Pull & Restart several servers")
-                .disabled(store.isAnyBusy || deployCandidates.isEmpty)
-                .pointingHandCursor()
-            Button("Rescan All", systemImage: "arrow.clockwise") { startAll(rescan: true) }
-                .labelStyle(.iconOnly)
-                .help("Rescan all servers")
-                .disabled(servers.isEmpty || store.isAnyBusy)
-                .pointingHandCursor()
-        }
-        .sheet(isPresented: $showMultiDeploy) {
-            MultiDeploySheet(
-                repoName: repo.name,
-                candidates: deployCandidates,
-                commands: repo.additionalCommands,
-                onFinish: { startAll(rescan: false) }
-            )
-        }
-        .onAppear { startAll(rescan: false) }
-        .onDisappear { store.cancelAll() }
-        .task {
-            for await _ in NotificationCenter.default.notifications(named: .gitHubTokenDidChange) {
-                refreshGitHubStatus()
+    }
+    
+    private var envLocations: [EnvLocation] {
+        servers.flatMap { server -> [EnvLocation] in
+            let key = "\(server.host):\(server.port)|\(server.name)"
+            
+            func single (_ availability: EnvLocation.Availability) -> [EnvLocation] {
+                [EnvLocation(id: key, serverName: server.name, host: server.host, path: nil, availability: availability)]
+            }
+            
+            switch store.status(for: server.persistentModelID) {
+            case .waiting: return single(.busy("Waiting…"))
+            case .connecting: return single(.busy("Connecting…"))
+            case .scanning: return single(.busy("Scanning…"))
+            case .reading: return single(.busy("Reading…"))
+            case .notFound(let path): return single(.unavailable("Not found in \(path)"))
+            case .noProjectsPath: return single(.unavailable("Projects path not set"))
+            case .failed(let message): return single(.unavailable(message))
+            case .found(let states):
+                return states.map { state in
+                    EnvLocation(
+                        id: "\(key)|\(state.path)",
+                        serverName: server.name,
+                        host: server.host,
+                        path: state.path,
+                        availability: .ready
+                    )
+                }
             }
         }
     }
