@@ -30,14 +30,21 @@ extension Notification.Name {
 }
 
 nonisolated struct GitHubComparison: Decodable, Sendable {
+    struct File: Decodable, Sendable {
+        let filename: String
+        let status: String
+    }
+    
     let status: String
     let aheadBy: Int
     let behindBy: Int
+    let files: [File]?
     
     enum CodingKeys: String, CodingKey {
         case status
         case aheadBy = "ahead_by"
         case behindBy = "behind_by"
+        case files
     }
 }
 
@@ -66,6 +73,12 @@ nonisolated enum GitHubService {
         let range = "\(base)...\(head)".addingPercentEncoding(withAllowedCharacters: .urlPathAllowed) ?? "\(base)...\(head)"
         let data = try await get("/repos/\(repoPath)/compare/\(range)", token: token)
         return try JSONDecoder().decode(GitHubComparison.self, from: data)
+    }
+    
+    @concurrent
+    static func canAccessRepo (remoteURL: String, token: String?) async -> Bool {
+        guard let repoPath = repoPath(from: remoteURL) else { return false }
+        return (try? await get("/repos/\(repoPath)", token: token)) != nil
     }
     
     private static func repoPath (from remoteURL: String) -> String? {

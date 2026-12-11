@@ -230,8 +230,15 @@ nonisolated enum SSHService {
         for p in "$@"; do
           b=$(git -C "$p" -c safe.directory="*" rev-parse --abbrev-ref HEAD 2>/dev/null)
           s=$(git -C "$p" -c safe.directory="*" rev-parse HEAD 2>/dev/null)
-          d=$(git -C "$p" -c safe.directory="*" status --porcelain 2>/dev/null | wc -l | tr -d " ")
-          printf "%s\\t%s\\t%s\\t%s\\n" "$p" "$b" "$s" "$d"
+          gd=$(git -C "$p" -c safe.directory="*" rev-parse --git-dir 2>/dev/null)
+          case "$gd" in /*) ;; "") gd="$p/.git" ;; *) gd="$p/$gd" ;; esac
+          op=none
+          [ -f "$gd/MERGE_HEAD" ] && op=merge
+          if [ -d "$gd/rebase-merge" ] || [ -d "$gd/rebase-apply" ]; then op=rebase; fi
+          printf "P\\t%s\\t%s\\t%s\\t%s\\n" "$p" "$b" "$s" "$op"
+          git -C "$p" -c safe.directory="*" status --porcelain 2>/dev/null | while IFS= read -r l; do
+            printf "F\\t%s\\n" "$l"
+          done
         done
         exit 0
         """
@@ -240,11 +247,24 @@ nonisolated enum SSHService {
     }
     
     private static func parseGitStates (_ output: String) -> [GitState] {
-        output.split(whereSeparator: \.isNewline).compactMap { line in
-            let parts = line.split(separator: "\t", maxSplits: 3, omittingEmptySubsequences: false).map(String.init)
-            guard parts.count == 4, !parts[0].isEmpty else { return nil }
-            return GitState(path: parts[0], branch: parts[1], sha: parts[2], dirtyCount: Int(parts[3]) ?? 0)
+        var states: [GitState] = []
+        
+        for line in output.split(whereSeparator: \.isNewline).map(String.init) {
+            if line.hasPrefix("P\t") {
+                let parts = line.split(separator: "\t", maxSplits: 4, omittingEmptySubsequences: false).map(String.init)
+                guard parts.count == 5, !parts[1].isEmpty else { continue }
+                states.append(GitState(
+                    path: parts[1],
+                    branch: parts[2],
+                    sha: parts[3],
+                    operation: GitOperation(rawValue: parts[4]) ?? .none,
+                    changes: []
+                ))
+            } else if line.hasPrefix("F\t"), !states.isEmpty, let change = LocalChange(porcelain: String(line.dropFirst(2))) {
+                states[states.count - 1].changes.append(change)
+            }
         }
+        return states
     }
 }
 
@@ -258,11 +278,49 @@ nonisolated enum ProjectScan: Sendable {
     case repos([DiscoveredRepo])
 }
 
+nonisolated enum GitOperation: String, Sendable {
+    case none
+    case merge
+    case rebase
+}
+
+nonisolated struct LocalChange: Sendable, Hashable {
+    enum Kind: Sendable {
+        case modified
+        case untracked
+        case unmerged
+    }
+    
+    let path: String
+    let kind: Kind
+    
+    init? (porcelain line: String) {
+        guard line.count > 3 else { return nil }
+        let code = String(line.prefix(2))
+        var file = String(line.dropFirst(3))
+        
+        if let arrow = file.range(of: " -> ") {
+            file = String(file[arrow.upperBound...])
+        }
+        if file.hasPrefix("\""), file.hasSuffix("\""), file.count >= 2 {
+            file = String(file.dropFirst().dropLast())
+        }
+        
+        path = file
+        switch code {
+        case "??": kind = .untracked
+        case "DD", "AU", "UD", "UA", "DU", "AA", "UU": kind = .unmerged
+        default: kind = .modified
+        }
+    }
+}
+
 nonisolated struct GitState: Sendable {
     let path: String
     let branch: String
     let sha: String
-    let dirtyCount: Int
+    let operation: GitOperation
+    var changes: [LocalChange]
 }
 
 nonisolated enum InspectPhase: Sendable {
