@@ -88,31 +88,55 @@ nonisolated enum SSHService {
     }
     
     @concurrent
-    static func scanProjects (
+    static func inspect (
         _ target: SSHTarget,
-        in projectsPath: String?,
-        onScanning: @escaping @Sendable @MainActor () -> Void
-    ) async throws -> ProjectScan {
+        remoteURL: String,
+        knownPaths: [String],
+        projectsPath: String,
+        onPhase: @escaping @Sendable @MainActor (InspectPhase) -> Void
+    ) async throws -> Inspection {
         let password = try password(for: target)
         let client = try await connect(to: target, password: password)
+        let sudoPassword = target.useSudo ? password : nil
         
         do {
             try Task.checkCancellation()
             
-            guard let projectsPath else {
-                try await client.close()
-                return .connected
+            var paths = knownPaths
+            let discovered = paths.isEmpty
+            
+            if discovered {
+                guard !projectsPath.isEmpty else {
+                    try await client.close()
+                    return .noProjectsPath
+                }
+                
+                await onPhase(.scanning)
+                let output = try await run(scanCommand(for: projectsPath), on: client, sudoPassword: sudoPassword)
+                
+                switch parseScan(output) {
+                case .missingDirectory:
+                    try await client.close()
+                    return .missingDirectory
+                case .repos(let repos):
+                    let wanted = Repo.normalizedRemote(remoteURL)
+                    paths = repos
+                        .filter { Repo.normalizedRemote($0.remoteURL) == wanted }
+                        .map(\.path)
+                }
+                
+                guard !paths.isEmpty else {
+                    try await client.close()
+                    return .notFound
+                }
             }
             
-            await onScanning()
-            let output = try await run(
-                scanCommand(for: projectsPath),
-                on: client,
-                sudoPassword: target.useSudo ? password : nil
-            )
+            try Task.checkCancellation()
+            await onPhase(.reading)
+            let output = try await run(gitStateCommand(for: paths), on: client, sudoPassword: sudoPassword)
             try await client.close()
             
-            return parseScan(output)
+            return .found(parseGitStates(output), discovered: discovered)
         } catch {
             try? await client.close()
             throw error
@@ -200,6 +224,28 @@ nonisolated enum SSHService {
         }
         return .repos(repos)
     }
+    
+    private static func gitStateCommand (for paths: [String]) -> String {
+        let script = """
+        for p in "$@"; do
+          b=$(git -C "$p" -c safe.directory="*" rev-parse --abbrev-ref HEAD 2>/dev/null)
+          s=$(git -C "$p" -c safe.directory="*" rev-parse HEAD 2>/dev/null)
+          d=$(git -C "$p" -c safe.directory="*" status --porcelain 2>/dev/null | wc -l | tr -d " ")
+          printf "%s\\t%s\\t%s\\t%s\\n" "$p" "$b" "$s" "$d"
+        done
+        exit 0
+        """
+        let arguments = paths.map(shellQuoted).joined(separator: " ")
+        return "sh -c \(shellQuoted(script)) sh \(arguments)"
+    }
+    
+    private static func parseGitStates (_ output: String) -> [GitState] {
+        output.split(whereSeparator: \.isNewline).compactMap { line in
+            let parts = line.split(separator: "\t", maxSplits: 3, omittingEmptySubsequences: false).map(String.init)
+            guard parts.count == 4, !parts[0].isEmpty else { return nil }
+            return GitState(path: parts[0], branch: parts[1], sha: parts[2], dirtyCount: Int(parts[3]) ?? 0)
+        }
+    }
 }
 
 nonisolated struct DiscoveredRepo: Sendable {
@@ -208,7 +254,25 @@ nonisolated struct DiscoveredRepo: Sendable {
 }
 
 nonisolated enum ProjectScan: Sendable {
-    case connected
     case missingDirectory
     case repos([DiscoveredRepo])
+}
+
+nonisolated struct GitState: Sendable {
+    let path: String
+    let branch: String
+    let sha: String
+    let dirtyCount: Int
+}
+
+nonisolated enum InspectPhase: Sendable {
+    case scanning
+    case reading
+}
+
+nonisolated enum Inspection: Sendable {
+    case noProjectsPath
+    case missingDirectory
+    case notFound
+    case found([GitState], discovered: Bool)
 }

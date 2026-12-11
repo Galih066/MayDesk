@@ -31,7 +31,7 @@ final class Repo {
         return last.hasSuffix(".git") ? String(last.dropLast(4)) : last
     }
     
-    static func normalizedRemote (_ url: String) -> String {
+    nonisolated static func normalizedRemote (_ url: String) -> String {
         var value = url.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         
         if let scheme = value.range(of: "://") {
