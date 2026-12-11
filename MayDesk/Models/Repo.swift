@@ -12,6 +12,7 @@ import SwiftData
 final class Repo {
     var name: String
     var remoteURL: String
+    var additionalCommands: [String] = []
     var createdAt: Date
     
     @Relationship(deleteRule: .cascade, inverse: \Deployment.repo)

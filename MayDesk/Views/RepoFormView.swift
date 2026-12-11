@@ -16,11 +16,13 @@ struct RepoFormView: View {
     
     @State private var remoteURL: String
     @State private var name: String
+    @State private var additionalCommands: [String]
     
     init (repo: Repo?) {
         self.repo = repo
         _remoteURL = State(initialValue: repo?.remoteURL ?? "")
         _name = State(initialValue: repo?.name ?? "")
+        _additionalCommands = State(initialValue: repo?.additionalCommands ?? [])
     }
     
     private var isValid: Bool {
@@ -31,8 +33,11 @@ struct RepoFormView: View {
         if let repo {
             repo.remoteURL = remoteURL
             repo.name = name
+            repo.additionalCommands = additionalCommands
         } else {
-            context.insert(Repo(name: name, remoteURL: remoteURL))
+            let newRepo = Repo(name: name, remoteURL: remoteURL)
+            newRepo.additionalCommands = additionalCommands
+            context.insert(newRepo)
         }
         
         dismiss()
@@ -43,6 +48,16 @@ struct RepoFormView: View {
             Section(repo == nil ? "Add repository" : "Edit repository") {
                 TextField("Remote URL", text: $remoteURL, prompt: Text("git@github.com:org/repo.git"))
                 TextField("Name", text: $name, prompt: Text("Automatically generate by remote url"))
+            }
+            
+            Section {
+                CommandChipsField(commands: $additionalCommands, prompt: "e.g. npm ci, then press Enter")
+            } header: {
+                Text("Additional commands")
+            } footer: {
+                Text("Run in order inside the repository folder after git pull, before PM2 restarts. Stops at the first command that fails. Drag to reorder, click to edit. Tip: use npm ci instead of npm install so package-lock.json stays unchanged.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
