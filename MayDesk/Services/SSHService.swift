@@ -358,6 +358,227 @@ nonisolated enum SSHService {
     }
 }
 
+nonisolated extension SSHService {
+    @concurrent
+    static func deploy (
+        _ target: SSHTarget,
+        plan: DeployPlan,
+        onEvent: @escaping @Sendable @MainActor (DeployEvent) -> Void
+    ) async throws -> Bool {
+        let password = try password(for: target)
+        let client = try await connect(to: target, password: password)
+        let sudoPassword = target.useSudo ? password : nil
+        let output: @Sendable @MainActor (String) -> Void = { onEvent(.output($0)) }
+        
+        do {
+            if plan.pull {
+                await onEvent(.started(.pull))
+                var result = try await stream(pullScript(path: plan.path, withToken: false), on: client, sudoPassword: sudoPassword, input: nil, onOutput: output)
+                
+                if result.code != 0, isAuthFailure(result.output), let token = plan.githubToken, !token.isEmpty {
+                    await onEvent(.output("Server credentials were rejected. Retrying with your GitHub token…\n"))
+                    result = try await stream(pullScript(path: plan.path, withToken: true), on: client, sudoPassword: sudoPassword, input: token, onOutput: output)
+                }
+                
+                await onEvent(.finished(.pull, success: result.code == 0))
+                guard result.code == 0 else {
+                    try? await client.close()
+                    return false
+                }
+            }
+            
+            for (index, command) in plan.commands.enumerated() {
+                let step = DeployStep.command(index, command)
+                await onEvent(.started(step))
+                let script = "cd -- \(shellQuoted(plan.path)) || exit 97\n\(command)"
+                let result = try await stream(script, on: client, sudoPassword: sudoPassword, input: nil, onOutput: output)
+                await onEvent(.finished(step, success: result.code == 0))
+                guard result.code == 0 else {
+                    try? await client.close()
+                    return false
+                }
+            }
+            
+            for process in plan.processes {
+                let step = DeployStep.restart(process.name)
+                await onEvent(.started(step))
+                let result = try await stream("pm2 \(process.action) \(shellQuoted(process.name))", on: client, sudoPassword: sudoPassword, input: nil, onOutput: output)
+                await onEvent(.finished(step, success: result.code == 0))
+                guard result.code == 0 else {
+                    try? await client.close()
+                    return false
+                }
+            }
+            
+            await onEvent(.started(.verify))
+            try await Task.sleep(for: .seconds(3))
+            let verified = await verify(plan.processes.map(\.name), on: client, sudoPassword: sudoPassword, onOutput: output)
+            await onEvent(.finished(.verify, success: verified))
+            
+            try? await client.close()
+            return verified
+        } catch {
+            try? await client.close()
+            throw error
+        }
+    }
+    
+    private static let exitMarker = "__MAYDESK_EXIT__"
+    
+    private static func pullScript (path: String, withToken: Bool) -> String {
+        let git = "GIT_TERMINAL_PROMPT=0 git -c safe.directory='*'"
+        var lines = [
+            "cd -- \(shellQuoted(path)) || exit 97",
+            "echo \"Previous commit: $(git -c safe.directory='*' rev-parse --short HEAD)\""
+        ]
+        if withToken {
+            lines.append("IFS= read -r MAYDESK_TOKEN")
+            lines.append("export MAYDESK_TOKEN")
+            lines.append("\(git) -c credential.helper= -c credential.helper='!f() { echo username=x-access-token; echo \"password=$MAYDESK_TOKEN\"; }; f' pull --ff-only")
+        } else {
+            lines.append("\(git) pull --ff-only")
+        }
+        return lines.joined(separator: "\n")
+    }
+    
+    private static func isAuthFailure (_ output: String) -> Bool {
+        let text = output.lowercased()
+        return ["could not read username", "terminal prompts disabled", "authentication failed", "invalid username or password"]
+            .contains { text.contains($0) }
+    }
+    
+    private static func verify (
+        _ names: [String],
+        on client: SSHClient,
+        sudoPassword: String?,
+        onOutput: @escaping @Sendable @MainActor (String) -> Void
+    ) async -> Bool {
+        let snapshot: PM2Snapshot
+        do {
+            snapshot = parsePM2(try await run(pm2Command, on: client, sudoPassword: sudoPassword))
+        } catch {
+            await onOutput("Couldn't read PM2 status: \(error.localizedDescription)\n")
+            return false
+        }
+        
+        guard case .processes(let processes) = snapshot else {
+            await onOutput("Couldn't read PM2 status after restart.\n")
+            return false
+        }
+        
+        var allOnline = true
+        for name in names {
+            let status = processes.first { $0.name == name }?.status ?? "not found"
+            await onOutput("\(name): \(status)\n")
+            if status != "online" {
+                allOnline = false
+            }
+        }
+        return allOnline
+    }
+    
+    private static func stream (
+        _ script: String,
+        on client: SSHClient,
+        sudoPassword: String?,
+        input: String?,
+        onOutput: @escaping @Sendable @MainActor (String) -> Void
+    ) async throws -> (code: Int, output: String) {
+        let wrapped = "(\n\(script)\n) 2>&1\necho \"\(exitMarker)$?\""
+        let shellCommand = "bash -ilc \(shellQuoted(wrapped))"
+        let command = sudoPassword == nil ? shellCommand : "sudo -S -p '' -H -- \(shellCommand)"
+        
+        var collected = ""
+        var stderrText = ""
+        var exitCode: Int?
+        var pending = ""
+        
+        func consume (_ text: String) async {
+            pending += text
+            while let newline = pending.firstIndex(of: "\n") {
+                let line = String(pending[..<newline])
+                pending.removeSubrange(...newline)
+                
+                if line.hasPrefix(exitMarker) {
+                    exitCode = Int(line.dropFirst(exitMarker.count).trimmingCharacters(in: .whitespaces))
+                } else {
+                    collected += line + "\n"
+                    await onOutput(line + "\n")
+                }
+            }
+        }
+        
+        do {
+            try await client.withExec(command) { inbound, outbound in
+                var stdin = ""
+                if let sudoPassword { stdin += sudoPassword + "\n" }
+                if let input { stdin += input + "\n" }
+                if !stdin.isEmpty {
+                    try await outbound.write(ByteBuffer(string: stdin))
+                }
+                
+                for try await chunk in inbound {
+                    switch chunk {
+                    case .stdout(let buffer):
+                        await consume(String(buffer: buffer))
+                    case .stderr(let buffer):
+                        stderrText += String(buffer: buffer)
+                        if stderrText.contains("Sorry, try again") || stderrText.localizedCaseInsensitiveContains("incorrect password") {
+                            throw SSHError.sudoWrongPassword
+                        }
+                    }
+                }
+            }
+        } catch is SSHClient.CommandFailed {
+        } catch let error as ChannelError {
+            switch error {
+            case .alreadyClosed, .inputClosed, .outputClosed, .eof, .ioOnClosedChannel:
+                break
+            default:
+                throw error
+            }
+        }
+        
+        if !pending.isEmpty {
+            await consume("\n")
+        }
+        
+        guard let exitCode else {
+            if let sudoError = sudoError(from: stderrText) {
+                throw sudoError
+            }
+            return (-1, collected)
+        }
+        return (exitCode, collected)
+    }
+}
+
+nonisolated struct PM2Target: Sendable, Hashable {
+    let name: String
+    let action: String
+}
+
+nonisolated struct DeployPlan: Sendable {
+    let path: String
+    let pull: Bool
+    let commands: [String]
+    let processes: [PM2Target]
+    let githubToken: String?
+}
+
+nonisolated enum DeployStep: Sendable, Hashable {
+    case pull
+    case command(Int, String)
+    case restart(String)
+    case verify
+}
+
+nonisolated enum DeployEvent: Sendable {
+    case started(DeployStep)
+    case output(String)
+    case finished(DeployStep, success: Bool)
+}
+
 nonisolated struct PM2Process: Sendable, Hashable {
     let name: String
     let id: Int

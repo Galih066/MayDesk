@@ -206,7 +206,12 @@ struct RepoDeploymentView: View {
         }
         .inspector(isPresented: Binding(get: { selection != nil }, set: { if !$0 { selection = nil } })) {
             if let server = selectedServer {
-                ServerInspector(server: server, repo: repo, store: store) { selection = nil }
+                ServerInspector(
+                    server: server,
+                    repo: repo,
+                    store: store,
+                    onDeployed: { start(server.persistentModelID, rescan: false) }
+                ) { selection = nil }
                     .inspectorColumnWidth(min: 260, ideal: 300, max: 420)
             }
         }
@@ -568,7 +573,10 @@ private struct ServerInspector: View {
     let server: Server
     let repo: Repo
     let store: DiscoveryStore
+    let onDeployed: () -> Void
     let onClose: () -> Void
+    
+    @State private var deployRequest: DeployRequest?
     
     private var id: PersistentIdentifier {
         server.persistentModelID
@@ -600,6 +608,9 @@ private struct ServerInspector: View {
             }
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .sheet(item: $deployRequest) { request in
+            DeploySheet(request: request, onFinish: onDeployed)
         }
     }
     
@@ -634,12 +645,110 @@ private struct ServerInspector: View {
                         path: state.path,
                         server: server,
                         repo: repo,
-                        deployment: repo.deployments.first { $0.server === server && $0.path == state.path }
+                        deployment: deployment(for: state)
                     )
+                    actions(for: state)
                     fileLists(for: state)
                 }
             }
         }
+    }
+    
+    private func deployment (for state: PathState) -> Deployment? {
+        repo.deployments.first { $0.server === server && $0.path == state.path }
+    }
+    
+    @ViewBuilder
+    private func actions (for state: PathState) -> some View {
+        let processes = resolvedPM2Processes(state.pm2, path: state.path, deployment: deployment(for: state))
+        let pullBlock = pullBlockReason(for: state, processes: processes)
+        let restartBlock = processes.isEmpty ? "Choose the PM2 process first." : nil
+        
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Button("Pull & Restart", systemImage: "arrow.down.circle") {
+                    deployRequest = makeRequest(for: state, processes: processes, pull: true)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(pullBlock != nil || store.isBusy(id))
+                .pointerStyle(.link)
+                
+                Button("Restart only", systemImage: "arrow.clockwise.circle") {
+                    deployRequest = makeRequest(for: state, processes: processes, pull: false)
+                }
+                .disabled(restartBlock != nil || store.isBusy(id))
+                .pointerStyle(.link)
+            }
+            
+            if let reason = pullBlock ?? restartBlock {
+                Text(reason)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+    
+    private func pullBlockReason (for state: PathState, processes: [PM2Process]) -> String? {
+        if state.sha.isEmpty { return "This folder isn't a git repository anymore. Try rescan." }
+        if state.conflict != nil { return "Resolve the conflict on the server before pulling." }
+        
+        switch state.remote {
+        case .checking: return "Checking GitHub…"
+        case .upToDate: return "Already up to date with GitHub."
+        case .ahead, .diverged, .unpushed: return "The server has commits that aren't on GitHub, so a fast-forward pull isn't possible."
+        case .detached: return "The server isn't on a branch, so it can't be pulled."
+        case .failed: return "Couldn't check GitHub for this repository."
+        case .behind, .needsToken, .invalidToken: break
+        }
+        
+        return processes.isEmpty ? "Choose the PM2 process first." : nil
+    }
+    
+    private func makeRequest (for state: PathState, processes: [PM2Process], pull: Bool) -> DeployRequest {
+        let targets = processes.map { PM2Target(name: $0.name, action: $0.restartAction) }
+        let commands = pull ? repo.additionalCommands : []
+        let restartLine = targets.map { "pm2 \($0.action) \($0.name)" }.joined(separator: ", ")
+        
+        var summary: [String] = []
+        var warnings: [String] = []
+        
+        if pull {
+            if case .behind(let count) = state.remote {
+                summary.append("Pull \(count) \(count == 1 ? "commit" : "commits") from \(state.branch) with git pull --ff-only")
+            } else {
+                summary.append("Pull from \(state.branch) with git pull --ff-only")
+                warnings.append("MayDesk couldn't check GitHub for new commits. The pull will run anyway and stops safely if it can't fast-forward.")
+            }
+            if !commands.isEmpty {
+                summary.append("Run \(commands.count) additional \(commands.count == 1 ? "command" : "commands"): \(commands.joined(separator: " → "))")
+            }
+            let modified = state.modifiedFiles.count
+            if modified > 0 {
+                warnings.append("\(modified) local \(modified == 1 ? "change" : "changes") on the server will be kept.")
+            }
+        }
+        summary.append("Then \(restartLine)")
+        summary.append("Check that PM2 reports the \(targets.count == 1 ? "process" : "processes") as online")
+        
+        if server.useSudo {
+            warnings.append("Runs as root via sudo.")
+        }
+        
+        return DeployRequest(
+            title: pull ? "Pull & Restart \(repo.name)" : "Restart \(repo.name)",
+            serverName: "\(server.name) · \(state.path)",
+            target: SSHTarget(server),
+            plan: DeployPlan(
+                path: state.path,
+                pull: pull,
+                commands: commands,
+                processes: targets,
+                githubToken: pull ? GitHubService.savedToken() : nil
+            ),
+            summary: summary,
+            warnings: warnings
+        )
     }
     
     @ViewBuilder
@@ -745,6 +854,17 @@ private struct InspectorRow: View {
     }
 }
 
+private func manualPM2Matches (in processes: [PM2Process], deployment: Deployment?) -> [PM2Process] {
+    guard let names = deployment?.pm2ProcessNames, !names.isEmpty else { return [] }
+    return processes.filter { names.contains($0.name) }
+}
+
+private func resolvedPM2Processes (_ snapshot: PM2Snapshot, path: String, deployment: Deployment?) -> [PM2Process] {
+    guard case .processes(let processes) = snapshot else { return [] }
+    let manual = manualPM2Matches(in: processes, deployment: deployment)
+    return manual.isEmpty ? processes.filter { $0.runs(from: path) } : manual
+}
+
 private struct PM2Section: View {
     let snapshot: PM2Snapshot
     let path: String
@@ -777,7 +897,7 @@ private struct PM2Section: View {
     
     @ViewBuilder
     private func processContent (_ processes: [PM2Process]) -> some View {
-        let manual = manualMatches(in: processes)
+        let manual = manualPM2Matches(in: processes, deployment: deployment)
         let automatic = processes.filter { $0.runs(from: path) }
         
         if !manual.isEmpty {
@@ -819,11 +939,6 @@ private struct PM2Section: View {
         .menuStyle(.button)
         .fixedSize()
         .pointerStyle(.link)
-    }
-    
-    private func manualMatches (in processes: [PM2Process]) -> [PM2Process] {
-        guard let names = deployment?.pm2ProcessNames, !names.isEmpty else { return [] }
-        return processes.filter { names.contains($0.name) }
     }
     
     private func setManual (_ names: [String]) {
