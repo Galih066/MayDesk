@@ -43,7 +43,7 @@ nonisolated struct SSHTarget: Sendable {
 }
 
 nonisolated enum SSHService {
-    private static func password (for target: SSHTarget) throws -> String {
+    static func password (for target: SSHTarget) throws -> String {
         guard let password = KeychainService.read(for: target.credentialId) else {
             throw SSHError.missingPassword
         }
@@ -56,7 +56,7 @@ nonisolated enum SSHService {
     }
     
     @concurrent
-    private static func connect (to target: SSHTarget, password: String) async throws -> SSHClient {
+    static func connect (to target: SSHTarget, password: String) async throws -> SSHClient {
         try await SSHClient.connect(
             host: target.host,
             port: target.port,
@@ -152,7 +152,7 @@ nonisolated enum SSHService {
         }
     }
     
-    private static func run (_ command: String, on client: SSHClient, sudoPassword: String?) async throws -> String {
+    static func run (_ command: String, on client: SSHClient, sudoPassword: String?) async throws -> String {
         guard let sudoPassword else {
             return String(buffer: try await client.executeCommand(command))
         }
@@ -215,7 +215,7 @@ nonisolated enum SSHService {
         return "sh -c \(shellQuoted(script)) sh \(shellQuoted(projectsPath))"
     }
     
-    private static func shellQuoted (_ value: String) -> String {
+    static func shellQuoted (_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
     

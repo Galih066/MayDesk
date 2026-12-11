@@ -7,7 +7,7 @@
 
 import SwiftUI
 
-struct EnvLocation: Identifiable, Hashable {
+struct EnvLocation: Identifiable {
     enum Availability: Hashable {
         case ready
         case busy(String)
@@ -18,6 +18,7 @@ struct EnvLocation: Identifiable, Hashable {
     let serverName: String
     let host: String
     let path: String?
+    let target: SSHTarget?
     let availability: Availability
     
     var isReady: Bool {
@@ -45,12 +46,19 @@ struct EnvironmentView: View {
     }
     
     private var locationList: some View {
-        List(selection: $selection) {
-            ForEach(locations) { location in
-                LocationRow(location: location)
-                    .tag(location.id)
-                    .selectionDisabled(!location.isReady)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(locations) { location in
+                    Button {
+                        selection = location.id
+                    } label: {
+                        LocationRow(location: location, isSelected: location.id == selection && location.isReady)
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!location.isReady)
+                }
             }
+            .padding(8)
         }
         .overlay {
             if locations.isEmpty {
@@ -65,17 +73,9 @@ struct EnvironmentView: View {
     
     @ViewBuilder
     private var detail: some View {
-        if let location = selectedLocation {
-            VStack(alignment: .leading, spacing: 4) {
-                Text(location.serverName).font(.title3.weight(.semibold))
-                Text(location.path ?? "")
-                    .font(.callout.monospaced())
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                Spacer()
-            }
-            .padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
+        if let location = selectedLocation, let target = location.target, let path = location.path {
+            EnvFileViewer(serverName: location.serverName, folder: path, target: target)
+                .id(location.id)
         } else {
             ContentUnavailableView(
                 "Choose a location",
@@ -86,9 +86,204 @@ struct EnvironmentView: View {
     }
 }
 
+private struct EnvFileViewer: View {
+    let serverName: String
+    let folder: String
+    let target: SSHTarget
+    
+    private enum Phase {
+        case loading
+        case loaded
+        case failed(String)
+    }
+    
+    private struct LoadKey: Hashable {
+        let name: String?
+        let reload: Int
+    }
+    
+    @State private var phase: Phase = .loading
+    @State private var files: [EnvFileInfo] = []
+    @State private var selectedName: String?
+    @State private var content: EnvFileContent?
+    @State private var needsListing = true
+    @State private var reloadCount = 0
+    
+    private var selectedFile: EnvFileInfo? {
+        files.first { $0.name == selectedName }
+    }
+    
+    private var isLoading: Bool {
+        if case .loading = phase { return true }
+        return false
+    }
+    
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            header
+                .padding()
+            Divider()
+            contentArea
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .task(id: LoadKey(name: selectedName, reload: reloadCount)) {
+            await load()
+        }
+    }
+    
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(serverName).font(.title3.weight(.semibold))
+                Text(folder)
+                    .font(.caption.monospaced())
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            
+            HStack(spacing: 8) {
+                Picker("File", selection: $selectedName) {
+                    if files.isEmpty {
+                        Text("No .env files").tag(String?.none)
+                    }
+                    ForEach(files) { file in
+                        Text(file.name).tag(Optional(file.name))
+                    }
+                }
+                .labelsHidden()
+                .fixedSize()
+                .disabled(files.isEmpty || isLoading)
+                .pointerStyle(.link)
+                
+                if let file = selectedFile {
+                    if file.isTemplate {
+                        EnvBadge(text: "Template · read-only", color: .secondary)
+                    }
+                    if file.isTracked {
+                        EnvBadge(text: "Tracked by git", color: .orange)
+                            .help("This file is committed to the repository. Editing it on the server can conflict with the next pull.")
+                    }
+                }
+                
+                Spacer()
+                
+                if isLoading {
+                    ProgressView().controlSize(.small)
+                }
+                Button("Reload", systemImage: "arrow.clockwise") {
+                    needsListing = true
+                    reloadCount += 1
+                }
+                .labelStyle(.iconOnly)
+                .help("Reload from the server")
+                .disabled(isLoading)
+                .pointerStyle(.link)
+            }
+        }
+    }
+    
+    @ViewBuilder
+    private var contentArea: some View {
+        switch phase {
+        case .failed(let message):
+            ContentUnavailableView {
+                Label("Couldn't read the file", systemImage: "exclamationmark.triangle")
+            } description: {
+                Text(message)
+            } actions: {
+                Button("Try Again") {
+                    needsListing = files.isEmpty
+                    reloadCount += 1
+                }
+                .pointerStyle(.link)
+            }
+        case .loading where content == nil:
+            ProgressView("Reading .env files…")
+        case .loading, .loaded:
+            if let content {
+                ScrollView {
+                    Text(content.text.isEmpty ? " " : content.text)
+                        .font(.callout.monospaced())
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding()
+                }
+                .opacity(isLoading ? 0.5 : 1)
+            } else {
+                ContentUnavailableView(
+                    "No .env file in this folder",
+                    systemImage: "doc",
+                    description: Text("This folder has no .env files yet.")
+                )
+            }
+        }
+    }
+    
+    private func load () async {
+        if !needsListing, let content, content.name == selectedName {
+            phase = .loaded
+            return
+        }
+        
+        phase = .loading
+        
+        do {
+            if needsListing {
+                let result = try await SSHService.openEnvFolder(target, folder: folder, preferred: selectedName)
+                files = result.files
+                content = result.opened
+                needsListing = false
+                
+                let name = result.opened?.name ?? SSHService.defaultEnvFile(in: result.files)?.name
+                if name != selectedName {
+                    selectedName = name
+                    return
+                }
+                if result.opened != nil || name == nil {
+                    phase = .loaded
+                    return
+                }
+            }
+            
+            guard let name = selectedName else {
+                phase = .loaded
+                return
+            }
+            content = try await SSHService.readEnvFile(target, folder: folder, name: name)
+            phase = .loaded
+        } catch {
+            guard !Task.isCancelled else { return }
+            content = nil
+            phase = .failed(message(for: error))
+        }
+    }
+    
+    private func message (for error: Error) -> String {
+        if case EnvError.notReadable = error, !target.useSudo {
+            return "\(error.localizedDescription) Turn on Use sudo for this server."
+        }
+        return error.localizedDescription
+    }
+}
+
+private struct EnvBadge: View {
+    let text: String
+    let color: Color
+    
+    var body: some View {
+        Text(text)
+            .font(.caption.weight(.medium))
+            .foregroundStyle(color)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(color.opacity(0.15), in: .capsule)
+    }
+}
+
 private struct LocationRow: View {
     let location: EnvLocation
-    
+    let isSelected: Bool
+
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             icon
@@ -102,8 +297,12 @@ private struct LocationRow: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
             }
+            Spacer(minLength: 0)
         }
-        .padding(.vertical, 2)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .background(isSelected ? Color.accentColor.opacity(0.18) : .clear, in: .rect(cornerRadius: 6))
+        .contentShape(.rect)
         .pointerStyle(location.isReady ? .link : nil)
     }
     
@@ -137,9 +336,9 @@ private struct LocationRow: View {
 
 #Preview {
     EnvironmentView(locations: [
-        EnvLocation(id: "1", serverName: "Primary MIFA", host: "10.11.10.11", path: "/var/www/html/api/maydesk-api", availability: .ready),
-        EnvLocation(id: "2", serverName: "Staging", host: "10.11.10.12", path: nil, availability: .busy("Scanning…")),
-        EnvLocation(id: "3", serverName: "Backup", host: "10.11.10.13", path: nil, availability: .unavailable("Projects path not set"))
+        EnvLocation(id: "1", serverName: "Primary MIFA", host: "10.11.10.11", path: "/var/www/html/api/maydesk-api", target: nil, availability: .ready),
+        EnvLocation(id: "2", serverName: "Staging", host: "10.11.10.12", path: nil, target: nil, availability: .busy("Scanning…")),
+        EnvLocation(id: "3", serverName: "Backup", host: "10.11.10.13", path: nil, target: nil, availability: .unavailable("Projects path not set"))
     ])
     .frame(width: 800, height: 400)
 }

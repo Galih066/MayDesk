@@ -283,7 +283,7 @@ struct RepoDeploymentView: View {
             let key = "\(server.host):\(server.port)|\(server.name)"
             
             func single (_ availability: EnvLocation.Availability) -> [EnvLocation] {
-                [EnvLocation(id: key, serverName: server.name, host: server.host, path: nil, availability: availability)]
+                [EnvLocation(id: key, serverName: server.name, host: server.host, path: nil, target: nil, availability: availability)]
             }
             
             switch store.status(for: server.persistentModelID) {
@@ -301,6 +301,7 @@ struct RepoDeploymentView: View {
                         serverName: server.name,
                         host: server.host,
                         path: state.path,
+                        target: SSHTarget(server),
                         availability: .ready
                     )
                 }
