@@ -141,6 +141,7 @@ struct RepoDeploymentView: View {
     
     @State private var store = DiscoveryStore()
     @State private var selection: Server.ID?
+    @State private var showMultiDeploy = false
     
     private var selectedServer: Server? {
         servers.first { $0.id == selection }
@@ -217,11 +218,24 @@ struct RepoDeploymentView: View {
         }
         .navigationTitle(repo.name)
         .toolbar {
+            Button("Pull & Restart…", systemImage: "arrow.down.circle") { showMultiDeploy = true }
+                .labelStyle(.titleAndIcon)
+                .help("Pull & Restart several servers")
+                .disabled(store.isAnyBusy || deployCandidates.isEmpty)
+                .pointingHandCursor()
             Button("Rescan All", systemImage: "arrow.clockwise") { startAll(rescan: true) }
                 .labelStyle(.iconOnly)
                 .help("Rescan all servers")
                 .disabled(servers.isEmpty || store.isAnyBusy)
                 .pointingHandCursor()
+        }
+        .sheet(isPresented: $showMultiDeploy) {
+            MultiDeploySheet(
+                repoName: repo.name,
+                candidates: deployCandidates,
+                commands: repo.additionalCommands,
+                onFinish: { startAll(rescan: false) }
+            )
         }
         .onAppear { startAll(rescan: false) }
         .onDisappear { store.cancelAll() }
@@ -229,6 +243,53 @@ struct RepoDeploymentView: View {
             for await _ in NotificationCenter.default.notifications(named: .gitHubTokenDidChange) {
                 refreshGitHubStatus()
             }
+        }
+    }
+    
+    private var deployCandidates: [DeployCandidate] {
+        servers.flatMap { server -> [DeployCandidate] in
+            guard case .found(let states) = store.status(for: server.persistentModelID) else { return [] }
+            
+            return states.map { state in
+                let deployment = repo.deployments.first { $0.server === server && $0.path == state.path }
+                let processes = resolvedPM2Processes(state.pm2, path: state.path, deployment: deployment)
+                let block = pullBlockReason(for: state, processes: processes)
+                var isBehind = false
+                if case .behind = state.remote { isBehind = true }
+                
+                return DeployCandidate(
+                    id: "\(server.host):\(server.port)|\(server.name)|\(state.path)",
+                    serverKey: "\(server.username)@\(server.host):\(server.port)",
+                    serverName: server.name,
+                    branch: state.branch,
+                    path: state.path,
+                    statusText: candidateStatus(for: state),
+                    blockReason: block,
+                    request: makeDeployRequest(repo: repo, server: server, state: state, processes: processes, pull: true),
+                    selectedByDefault: block == nil && isBehind
+                )
+            }
+        }
+    }
+    
+    private func candidateStatus (for state: PathState) -> String {
+        switch state.conflict {
+        case .inProgress: return "Conflict"
+        case .willConflict: return "Will conflict"
+        case nil: break
+        }
+        
+        switch state.remote {
+        case .checking: return "Checking…"
+        case .upToDate: return "Up to date"
+        case .behind(let count): return "Behind \(count)"
+        case .ahead(let count): return "Ahead \(count)"
+        case .diverged: return "Diverged"
+        case .detached: return "Detached"
+        case .unpushed: return "Unpushed"
+        case .needsToken: return "Not checked: no GitHub token"
+        case .invalidToken: return "Not checked: invalid GitHub token"
+        case .failed: return "GitHub error"
         }
     }
     
@@ -689,66 +750,8 @@ private struct ServerInspector: View {
         }
     }
     
-    private func pullBlockReason (for state: PathState, processes: [PM2Process]) -> String? {
-        if state.sha.isEmpty { return "This folder isn't a git repository anymore. Try rescan." }
-        if state.conflict != nil { return "Resolve the conflict on the server before pulling." }
-        
-        switch state.remote {
-        case .checking: return "Checking GitHub…"
-        case .upToDate: return "Already up to date with GitHub."
-        case .ahead, .diverged, .unpushed: return "The server has commits that aren't on GitHub, so a fast-forward pull isn't possible."
-        case .detached: return "The server isn't on a branch, so it can't be pulled."
-        case .failed: return "Couldn't check GitHub for this repository."
-        case .behind, .needsToken, .invalidToken: break
-        }
-        
-        return processes.isEmpty ? "Choose the PM2 process first." : nil
-    }
-    
     private func makeRequest (for state: PathState, processes: [PM2Process], pull: Bool) -> DeployRequest {
-        let targets = processes.map { PM2Target(name: $0.name, action: $0.restartAction) }
-        let commands = pull ? repo.additionalCommands : []
-        let restartLine = targets.map { "pm2 \($0.action) \($0.name)" }.joined(separator: ", ")
-        
-        var summary: [String] = []
-        var warnings: [String] = []
-        
-        if pull {
-            if case .behind(let count) = state.remote {
-                summary.append("Pull \(count) \(count == 1 ? "commit" : "commits") from \(state.branch) with git pull --ff-only")
-            } else {
-                summary.append("Pull from \(state.branch) with git pull --ff-only")
-                warnings.append("MayDesk couldn't check GitHub for new commits. The pull will run anyway and stops safely if it can't fast-forward.")
-            }
-            if !commands.isEmpty {
-                summary.append("Run \(commands.count) additional \(commands.count == 1 ? "command" : "commands"): \(commands.joined(separator: " → "))")
-            }
-            let modified = state.modifiedFiles.count
-            if modified > 0 {
-                warnings.append("\(modified) local \(modified == 1 ? "change" : "changes") on the server will be kept.")
-            }
-        }
-        summary.append("Then \(restartLine)")
-        summary.append("Check that PM2 reports the \(targets.count == 1 ? "process" : "processes") as online")
-        
-        if server.useSudo {
-            warnings.append("Runs as root via sudo.")
-        }
-        
-        return DeployRequest(
-            title: pull ? "Pull & Restart \(repo.name)" : "Restart \(repo.name)",
-            serverName: "\(server.name) · \(state.path)",
-            target: SSHTarget(server),
-            plan: DeployPlan(
-                path: state.path,
-                pull: pull,
-                commands: commands,
-                processes: targets,
-                githubToken: pull ? GitHubService.savedToken() : nil
-            ),
-            summary: summary,
-            warnings: warnings
-        )
+        makeDeployRequest(repo: repo, server: server, state: state, processes: processes, pull: pull)
     }
     
     @ViewBuilder
@@ -852,6 +855,68 @@ private struct InspectorRow: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
+}
+
+private func pullBlockReason (for state: PathState, processes: [PM2Process]) -> String? {
+    if state.sha.isEmpty { return "This folder isn't a git repository anymore. Try rescan." }
+    if state.conflict != nil { return "Resolve the conflict on the server before pulling." }
+    
+    switch state.remote {
+    case .checking: return "Checking GitHub…"
+    case .upToDate: return "Already up to date with GitHub."
+    case .ahead, .diverged, .unpushed: return "The server has commits that aren't on GitHub, so a fast-forward pull isn't possible."
+    case .detached: return "The server isn't on a branch, so it can't be pulled."
+    case .failed: return "Couldn't check GitHub for this repository."
+    case .behind, .needsToken, .invalidToken: break
+    }
+    
+    return processes.isEmpty ? "Choose the PM2 process first." : nil
+}
+
+private func makeDeployRequest (repo: Repo, server: Server, state: PathState, processes: [PM2Process], pull: Bool) -> DeployRequest {
+    let targets = processes.map { PM2Target(name: $0.name, action: $0.restartAction) }
+    let commands = pull ? repo.additionalCommands : []
+    let restartLine = targets.map { "pm2 \($0.action) \($0.name)" }.joined(separator: ", ")
+    
+    var summary: [String] = []
+    var warnings: [String] = []
+    
+    if pull {
+        if case .behind(let count) = state.remote {
+            summary.append("Pull \(count) \(count == 1 ? "commit" : "commits") from \(state.branch) with git pull --ff-only")
+        } else {
+            summary.append("Pull from \(state.branch) with git pull --ff-only")
+            warnings.append("MayDesk couldn't check GitHub for new commits. The pull will run anyway and stops safely if it can't fast-forward.")
+        }
+        if !commands.isEmpty {
+            summary.append("Run \(commands.count) additional \(commands.count == 1 ? "command" : "commands"): \(commands.joined(separator: " → "))")
+        }
+        let modified = state.modifiedFiles.count
+        if modified > 0 {
+            warnings.append("\(modified) local \(modified == 1 ? "change" : "changes") on the server will be kept.")
+        }
+    }
+    summary.append("Then \(restartLine)")
+    summary.append("Check that PM2 reports the \(targets.count == 1 ? "process" : "processes") as online")
+    
+    if server.useSudo {
+        warnings.append("Runs as root via sudo.")
+    }
+    
+    return DeployRequest(
+        title: pull ? "Pull & Restart \(repo.name)" : "Restart \(repo.name)",
+        serverName: "\(server.name) · \(state.path)",
+        target: SSHTarget(server),
+        plan: DeployPlan(
+            path: state.path,
+            pull: pull,
+            commands: commands,
+            processes: targets,
+            githubToken: pull ? GitHubService.savedToken() : nil
+        ),
+        summary: summary,
+        warnings: warnings
+    )
 }
 
 private func manualPM2Matches (in processes: [PM2Process], deployment: Deployment?) -> [PM2Process] {
