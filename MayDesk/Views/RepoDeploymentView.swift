@@ -15,20 +15,58 @@ private enum RemoteState {
     case ahead(Int)
     case diverged(behind: Int, ahead: Int)
     case detached
+    case unpushed
     case needsToken
     case invalidToken
     case failed(String)
+}
+
+private struct IncomingFile: Hashable {
+    let path: String
+    let status: String
+}
+
+private enum ConflictState {
+    case inProgress(GitOperation, [String])
+    case willConflict([String])
 }
 
 private struct PathState {
     let path: String
     let branch: String
     let sha: String
-    let dirtyCount: Int
+    let operation: GitOperation
+    let changes: [LocalChange]
     var remote: RemoteState
+    var incomingFiles: [IncomingFile] = []
     
     var shortSHA: String {
         String(sha.prefix(7))
+    }
+    
+    var modifiedFiles: [String] {
+        changes.filter { $0.kind == .modified }.map(\.path)
+    }
+    
+    var untrackedFiles: [String] {
+        changes.filter { $0.kind == .untracked }.map(\.path)
+    }
+    
+    var unmergedFiles: [String] {
+        changes.filter { $0.kind == .unmerged }.map(\.path)
+    }
+    
+    var overlappingFiles: [String] {
+        let incoming = Set(incomingFiles.map(\.path))
+        return changes.filter { $0.kind != .untracked && incoming.contains($0.path) }.map(\.path)
+    }
+    
+    var conflict: ConflictState? {
+        if operation != .none || !unmergedFiles.isEmpty {
+            return .inProgress(operation, unmergedFiles)
+        }
+        let overlapping = overlappingFiles
+        return overlapping.isEmpty ? nil : .willConflict(overlapping)
     }
 }
 
@@ -205,8 +243,10 @@ struct RepoDeploymentView: View {
         
         for index in states.indices {
             guard case .checking = states[index].remote else { continue }
-            states[index].remote = await remoteState(for: states[index])
+            let (remote, incomingFiles) = await remoteInfo(for: states[index])
             guard !Task.isCancelled else { return }
+            states[index].remote = remote
+            states[index].incomingFiles = incomingFiles
             store.statuses[id] = .found(states)
         }
     }
@@ -271,7 +311,8 @@ struct RepoDeploymentView: View {
                         path: state.path,
                         branch: state.branch,
                         sha: state.sha,
-                        dirtyCount: state.dirtyCount,
+                        operation: state.operation,
+                        changes: state.changes,
                         remote: state.sha.isEmpty ? .failed("Not a git repository anymore. Try rescan.") : .checking
                     )
                 }
@@ -283,8 +324,8 @@ struct RepoDeploymentView: View {
         }
     }
     
-    private func remoteState (for state: PathState) async -> RemoteState {
-        guard state.branch != "HEAD" else { return .detached }
+    private func remoteInfo (for state: PathState) async -> (RemoteState, [IncomingFile]) {
+        guard state.branch != "HEAD" else { return (.detached, []) }
         
         let token = GitHubService.savedToken()
         let hasToken = !(token ?? "").isEmpty
@@ -296,20 +337,25 @@ struct RepoDeploymentView: View {
                 head: state.branch,
                 token: token
             )
+            let incoming = (comparison.files ?? []).map { IncomingFile(path: $0.filename, status: $0.status) }
+            
             switch comparison.status {
-            case "identical": return .upToDate
-            case "ahead": return .behind(comparison.aheadBy)
-            case "behind": return .ahead(comparison.behindBy)
-            default: return .diverged(behind: comparison.aheadBy, ahead: comparison.behindBy)
+            case "identical": return (.upToDate, [])
+            case "ahead": return (.behind(comparison.aheadBy), incoming)
+            case "behind": return (.ahead(comparison.behindBy), [])
+            default: return (.diverged(behind: comparison.aheadBy, ahead: comparison.behindBy), incoming)
             }
         } catch GitHubError.notFound where !hasToken {
-            return .needsToken
+            return (.needsToken, [])
+        } catch GitHubError.notFound {
+            let canAccess = await GitHubService.canAccessRepo(remoteURL: repo.remoteURL, token: token)
+            return (canAccess ? .unpushed : .failed("Your GitHub token has no access to this repository"), [])
         } catch GitHubError.rateLimited where !hasToken {
-            return .needsToken
+            return (.needsToken, [])
         } catch GitHubError.invalidToken {
-            return .invalidToken
+            return (.invalidToken, [])
         } catch {
-            return .failed(error.localizedDescription)
+            return (.failed(error.localizedDescription), [])
         }
     }
 }
@@ -339,14 +385,23 @@ private struct DiscoveryIndicator: View {
     
     @ViewBuilder
     private func foundIndicator (for state: PathState) -> some View {
+        if state.conflict != nil {
+            dot(.red)
+        } else {
+            remoteIndicator(for: state)
+        }
+    }
+    
+    @ViewBuilder
+    private func remoteIndicator (for state: PathState) -> some View {
         switch state.remote {
         case .checking:
             ProgressView().controlSize(.mini)
         case .upToDate:
-            dot(state.dirtyCount > 0 ? .orange : .green)
+            dot(state.modifiedFiles.isEmpty ? .green : .orange)
         case .behind:
             dot(.yellow)
-        case .ahead, .diverged, .detached:
+        case .ahead, .diverged, .detached, .unpushed:
             dot(.orange)
         case .needsToken, .invalidToken:
             dot(.gray.opacity(0.4))
@@ -422,9 +477,17 @@ private struct RemoteStatusCell: View {
     var body: some View {
         if let state = store.primaryState(for: id) {
             HStack(spacing: 4) {
-                remoteBadge(for: state.remote)
-                if state.dirtyCount > 0 {
-                    StatusBadge(text: "\(state.dirtyCount) \(state.dirtyCount == 1 ? "change" : "changes")", color: .orange)
+                switch state.conflict {
+                case .inProgress:
+                    StatusBadge(text: "Conflict", color: .red)
+                case .willConflict:
+                    StatusBadge(text: "Will conflict", color: .red)
+                case nil:
+                    remoteBadge(for: state.remote)
+                }
+                let modified = state.modifiedFiles.count
+                if modified > 0, state.conflict == nil {
+                    StatusBadge(text: "\(modified) \(modified == 1 ? "change" : "changes")", color: .orange)
                 }
             }
             .lineLimit(1)
@@ -446,6 +509,8 @@ private struct RemoteStatusCell: View {
             StatusBadge(text: "Diverged", color: .orange)
         case .detached:
             StatusBadge(text: "Detached", color: .orange)
+        case .unpushed:
+            StatusBadge(text: "Unpushed", color: .orange)
         case .needsToken, .invalidToken:
             Text("—").foregroundStyle(.secondary)
         case .failed:
@@ -560,15 +625,66 @@ private struct ServerInspector: View {
                     InspectorRow(title: "Branch", value: state.branch.isEmpty ? "—" : state.branch)
                     InspectorRow(title: "Commit", value: state.sha.isEmpty ? "—" : state.sha, monospaced: true)
                     remoteRow(for: state.remote)
-                    InspectorRow(
-                        title: "Local changes",
-                        value: state.dirtyCount == 0
-                            ? "None"
-                            : "\(state.dirtyCount) uncommitted \(state.dirtyCount == 1 ? "change" : "changes") on the server",
-                        color: state.dirtyCount == 0 ? nil : .orange
-                    )
+                    conflictRow(for: state)
+                    fileLists(for: state)
                 }
             }
+        }
+    }
+    
+    @ViewBuilder
+    private func conflictRow (for state: PathState) -> some View {
+        switch state.conflict {
+        case .inProgress(let operation, let files):
+            InspectorRow(
+                title: "Conflict",
+                value: inProgressMessage(operation: operation, files: files),
+                color: .red
+            )
+        case .willConflict(let files):
+            InspectorRow(
+                title: "Conflict",
+                value: "\(files.count) \(files.count == 1 ? "file was" : "files were") changed on the server and on GitHub. Pulling will fail until the server changes are resolved.",
+                color: .red
+            )
+        case nil:
+            if !state.modifiedFiles.isEmpty, !state.incomingFiles.isEmpty {
+                InspectorRow(title: "Conflict", value: "None expected. Server changes don't touch the files changed on GitHub.", color: .green)
+            }
+        }
+    }
+    
+    private func inProgressMessage (operation: GitOperation, files: [String]) -> String {
+        let action: String
+        switch operation {
+        case .merge: action = "An unfinished merge is in progress on the server."
+        case .rebase: action = "An unfinished rebase is in progress on the server."
+        case .none: action = "The server has unresolved conflicts."
+        }
+        guard !files.isEmpty else { return action }
+        return "\(action) \(files.count) conflicted \(files.count == 1 ? "file" : "files")."
+    }
+    
+    @ViewBuilder
+    private func fileLists (for state: PathState) -> some View {
+        let overlapping = Set(state.overlappingFiles)
+        
+        if state.changes.isEmpty {
+            InspectorRow(title: "Changed on server", value: "None")
+        } else {
+            FileList(
+                title: "Changed on server (not committed)",
+                files: state.unmergedFiles.map { FileItem(path: $0, note: "conflicted", color: .red) }
+                    + state.modifiedFiles.map { FileItem(path: $0, note: nil, color: overlapping.contains($0) ? .red : .orange) }
+                    + state.untrackedFiles.map { FileItem(path: $0, note: "new", color: .secondary) }
+            )
+        }
+        
+        if !state.incomingFiles.isEmpty {
+            FileList(
+                title: "Changed on GitHub (not pulled yet)",
+                files: state.incomingFiles.map { FileItem(path: $0.path, note: $0.status, color: overlapping.contains($0.path) ? .red : .primary) }
+            )
         }
     }
     
@@ -587,6 +703,8 @@ private struct ServerInspector: View {
             InspectorRow(title: "GitHub", value: "Diverged: \(behind) behind and \(ahead) ahead of GitHub.", color: .orange)
         case .detached:
             InspectorRow(title: "GitHub", value: "Detached HEAD. The server isn't on a branch.", color: .orange)
+        case .unpushed:
+            InspectorRow(title: "GitHub", value: "The server's current commit isn't on GitHub. The server has local commits that were never pushed.", color: .orange)
         case .needsToken:
             InspectorRow(title: "GitHub", value: "GitHub token not set. Add it in Settings to compare with GitHub.", color: .orange)
         case .invalidToken:
@@ -613,6 +731,50 @@ private struct InspectorRow: View {
                 .monospaced(monospaced)
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct FileItem: Hashable {
+    let path: String
+    let note: String?
+    let color: Color
+}
+
+private struct FileList: View {
+    let title: String
+    let files: [FileItem]
+    
+    private let limit = 50
+    
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("\(title) · \(files.count)")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            
+            ForEach(files.prefix(limit), id: \.self) { file in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(file.path)
+                        .font(.callout.monospaced())
+                        .foregroundStyle(file.color)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(file.path)
+                    if let note = file.note {
+                        Text(note)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .textSelection(.enabled)
+            }
+            
+            if files.count > limit {
+                Text("+\(files.count - limit) more")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
         }
     }
 }
