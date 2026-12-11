@@ -134,9 +134,18 @@ nonisolated enum SSHService {
             try Task.checkCancellation()
             await onPhase(.reading)
             let output = try await run(gitStateCommand(for: paths), on: client, sudoPassword: sudoPassword)
+            let states = parseGitStates(output)
+            
+            try Task.checkCancellation()
+            let pm2: PM2Snapshot
+            do {
+                pm2 = parsePM2(try await run(pm2Command, on: client, sudoPassword: sudoPassword))
+            } catch {
+                pm2 = .failed(error.localizedDescription)
+            }
             try await client.close()
             
-            return .found(parseGitStates(output), discovered: discovered)
+            return .found(states, discovered: discovered, pm2: pm2)
         } catch {
             try? await client.close()
             throw error
@@ -152,7 +161,7 @@ nonisolated enum SSHService {
         var stderr = ""
         
         do {
-            try await client.withExec("sudo -S -p '' -- \(command)") { inbound, outbound in
+            try await client.withExec("sudo -S -p '' -H -- \(command)") { inbound, outbound in
                 try await outbound.write(ByteBuffer(string: sudoPassword + "\n"))
                 
                 for try await chunk in inbound {
@@ -266,6 +275,112 @@ nonisolated enum SSHService {
         }
         return states
     }
+    
+    private static let pm2Begin = "__MAYDESK_PM2_BEGIN__"
+    private static let pm2End = "__MAYDESK_PM2_END__"
+    private static let pm2Missing = "__MAYDESK_PM2_MISSING__"
+    
+    private static var pm2Command: String {
+        let script = """
+        if command -v pm2 >/dev/null 2>&1; then
+          echo "\(pm2Begin)"
+          pm2 jlist 2>/dev/null
+          echo ""
+          echo "\(pm2End)"
+        else
+          echo "\(pm2Missing)"
+        fi
+        exit 0
+        """
+        return "bash -ilc \(shellQuoted(script)) 2>/dev/null"
+    }
+    
+    private struct PM2Entry: Decodable {
+        struct Env: Decodable {
+            let pmCwd: String?
+            let pmExecPath: String?
+            let status: String?
+            let execMode: String?
+            let restartTime: Int?
+            
+            enum CodingKeys: String, CodingKey {
+                case pmCwd = "pm_cwd"
+                case pmExecPath = "pm_exec_path"
+                case status
+                case execMode = "exec_mode"
+                case restartTime = "restart_time"
+            }
+        }
+        
+        let name: String
+        let pmID: Int
+        let env: Env
+        
+        enum CodingKeys: String, CodingKey {
+            case name
+            case pmID = "pm_id"
+            case env = "pm2_env"
+        }
+    }
+    
+    private static func parsePM2 (_ output: String) -> PM2Snapshot {
+        if output.contains(pm2Missing) {
+            return .missing
+        }
+        guard
+            let begin = output.range(of: pm2Begin),
+            let end = output.range(of: pm2End, range: begin.upperBound..<output.endIndex)
+        else {
+            return .failed("Couldn't read the PM2 process list")
+        }
+        
+        let body = output[begin.upperBound..<end.lowerBound]
+        guard let open = body.firstIndex(of: "["), let close = body.lastIndex(of: "]") else {
+            return .processes([])
+        }
+        
+        do {
+            let entries = try JSONDecoder().decode([PM2Entry].self, from: Data(body[open...close].utf8))
+            return .processes(entries.map { entry in
+                PM2Process(
+                    name: entry.name,
+                    id: entry.pmID,
+                    cwd: entry.env.pmCwd ?? "",
+                    execPath: entry.env.pmExecPath ?? "",
+                    status: entry.env.status ?? "unknown",
+                    isCluster: entry.env.execMode?.contains("cluster") ?? false,
+                    restarts: entry.env.restartTime ?? 0
+                )
+            })
+        } catch {
+            return .failed("Couldn't read the PM2 process list")
+        }
+    }
+}
+
+nonisolated struct PM2Process: Sendable, Hashable {
+    let name: String
+    let id: Int
+    let cwd: String
+    let execPath: String
+    let status: String
+    let isCluster: Bool
+    let restarts: Int
+    
+    var restartAction: String {
+        isCluster ? "reload" : "restart"
+    }
+    
+    func runs (from folder: String) -> Bool {
+        let base = folder.hasSuffix("/") ? String(folder.dropLast()) : folder
+        return cwd == base || cwd.hasPrefix(base + "/") || execPath.hasPrefix(base + "/")
+    }
+}
+
+nonisolated enum PM2Snapshot: Sendable {
+    case missing
+    case failed(String)
+    case processes([PM2Process])
 }
 
 nonisolated struct DiscoveredRepo: Sendable {
@@ -332,5 +447,5 @@ nonisolated enum Inspection: Sendable {
     case noProjectsPath
     case missingDirectory
     case notFound
-    case found([GitState], discovered: Bool)
+    case found([GitState], discovered: Bool, pm2: PM2Snapshot)
 }

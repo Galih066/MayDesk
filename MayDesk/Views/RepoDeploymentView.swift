@@ -37,6 +37,7 @@ private struct PathState {
     let sha: String
     let operation: GitOperation
     let changes: [LocalChange]
+    let pm2: PM2Snapshot
     var remote: RemoteState
     var incomingFiles: [IncomingFile] = []
     
@@ -205,7 +206,7 @@ struct RepoDeploymentView: View {
         }
         .inspector(isPresented: Binding(get: { selection != nil }, set: { if !$0 { selection = nil } })) {
             if let server = selectedServer {
-                ServerInspector(server: server, store: store) { selection = nil }
+                ServerInspector(server: server, repo: repo, store: store) { selection = nil }
                     .inspectorColumnWidth(min: 260, ideal: 300, max: 420)
             }
         }
@@ -295,7 +296,7 @@ struct RepoDeploymentView: View {
             case .notFound:
                 savedDeployments.forEach(context.delete)
                 store.statuses[id] = .notFound(projectsPath)
-            case .found(let gitStates, let discovered):
+            case .found(let gitStates, let discovered, let pm2):
                 if discovered {
                     savedDeployments.forEach(context.delete)
                     for state in gitStates {
@@ -313,6 +314,7 @@ struct RepoDeploymentView: View {
                         sha: state.sha,
                         operation: state.operation,
                         changes: state.changes,
+                        pm2: pm2,
                         remote: state.sha.isEmpty ? .failed("Not a git repository anymore. Try rescan.") : .checking
                     )
                 }
@@ -564,6 +566,7 @@ private struct TokenBanner: View {
 
 private struct ServerInspector: View {
     let server: Server
+    let repo: Repo
     let store: DiscoveryStore
     let onClose: () -> Void
     
@@ -626,6 +629,13 @@ private struct ServerInspector: View {
                     InspectorRow(title: "Commit", value: state.sha.isEmpty ? "—" : state.sha, monospaced: true)
                     remoteRow(for: state.remote)
                     conflictRow(for: state)
+                    PM2Section(
+                        snapshot: state.pm2,
+                        path: state.path,
+                        server: server,
+                        repo: repo,
+                        deployment: repo.deployments.first { $0.server === server && $0.path == state.path }
+                    )
                     fileLists(for: state)
                 }
             }
@@ -732,6 +742,136 @@ private struct InspectorRow: View {
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+private struct PM2Section: View {
+    let snapshot: PM2Snapshot
+    let path: String
+    let server: Server
+    let repo: Repo
+    let deployment: Deployment?
+    
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("PM2")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            
+            switch snapshot {
+            case .missing:
+                Text(server.useSudo
+                     ? "pm2 command not found for root on this server."
+                     : "pm2 command not found for \(server.username). If PM2 runs as root, turn on Use sudo for this server.")
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            case .failed(let message):
+                Text(message)
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            case .processes(let processes):
+                processContent(processes)
+            }
+        }
+    }
+    
+    @ViewBuilder
+    private func processContent (_ processes: [PM2Process]) -> some View {
+        let manual = manualMatches(in: processes)
+        let automatic = processes.filter { $0.runs(from: path) }
+        
+        if !manual.isEmpty {
+            ForEach(manual, id: \.self) { ProcessRow(process: $0) }
+            HStack(spacing: 8) {
+                Text("Chosen manually").font(.caption).foregroundStyle(.secondary)
+                if !automatic.isEmpty {
+                    Button("Use detected") { setManual([]) }
+                        .buttonStyle(.link)
+                        .font(.caption)
+                        .pointerStyle(.link)
+                }
+                chooseMenu(processes, title: "Change")
+            }
+        } else if !automatic.isEmpty {
+            ForEach(automatic, id: \.self) { ProcessRow(process: $0) }
+            Text(automatic.count == 1 ? "Detected automatically" : "Detected automatically. All \(automatic.count) processes will be restarted.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else if processes.isEmpty {
+            Text("No PM2 processes are running on this server.")
+                .foregroundStyle(.orange)
+        } else {
+            Text("No PM2 process runs from this folder. Choose the process to restart for this repository.")
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+            chooseMenu(processes, title: "Choose process")
+        }
+    }
+    
+    private func chooseMenu (_ processes: [PM2Process], title: String) -> some View {
+        Menu(title) {
+            ForEach(recommendations(from: processes), id: \.self) { process in
+                Button("\(process.name) (id \(process.id)) · \(process.cwd)") {
+                    setManual([process.name])
+                }
+            }
+        }
+        .menuStyle(.button)
+        .fixedSize()
+        .pointerStyle(.link)
+    }
+    
+    private func manualMatches (in processes: [PM2Process]) -> [PM2Process] {
+        guard let names = deployment?.pm2ProcessNames, !names.isEmpty else { return [] }
+        return processes.filter { names.contains($0.name) }
+    }
+    
+    private func setManual (_ names: [String]) {
+        deployment?.pm2ProcessNames = names
+    }
+    
+    private func recommendations (from processes: [PM2Process]) -> [PM2Process] {
+        let folderName = (path as NSString).lastPathComponent.lowercased()
+        let repoName = repo.name.lowercased()
+        let projectsPath = server.projectsPath.trimmingCharacters(in: .whitespaces)
+        
+        func score (_ process: PM2Process) -> Int {
+            let name = process.name.lowercased()
+            var score = 0
+            if name.contains(folderName) || folderName.contains(name) { score += 2 }
+            if name.contains(repoName) || repoName.contains(name) { score += 2 }
+            if !projectsPath.isEmpty, process.cwd.hasPrefix(projectsPath) { score += 1 }
+            return score
+        }
+        
+        return processes.sorted {
+            let left = score($0), right = score($1)
+            return left != right ? left > right : $0.name < $1.name
+        }
+    }
+}
+
+private struct ProcessRow: View {
+    let process: PM2Process
+    
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Text(process.name).fontWeight(.medium)
+                Text("id \(process.id)").font(.caption).foregroundStyle(.secondary)
+                StatusBadge(text: process.status, color: process.status == "online" ? .green : .red)
+            }
+            Text("\(process.isCluster ? "cluster" : "fork") mode · will \(process.restartAction) · \(process.restarts) restarts")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text(process.cwd)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(process.cwd)
+        }
+        .textSelection(.enabled)
     }
 }
 

@@ -12,6 +12,7 @@ import SwiftData
 final class Deployment {
     var path: String
     var runAs: String
+    var pm2ProcessNames: [String] = []
     var createdAt: Date
     var repo: Repo?
     var server: Server?
