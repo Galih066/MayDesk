@@ -285,8 +285,21 @@ nonisolated enum SSHService {
     private static let pm2End = "__MAYDESK_PM2_END__"
     private static let pm2Missing = "__MAYDESK_PM2_MISSING__"
     
+    private static let nodePathSetup = """
+    if ! command -v node >/dev/null 2>&1 || ! command -v pm2 >/dev/null 2>&1; then
+      export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
+      [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh" >/dev/null 2>&1
+    fi
+    if ! command -v pm2 >/dev/null 2>&1; then
+      for d in "$(ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | sort -V | tail -n 1)" "$HOME/.npm-global/bin" "$HOME/.volta/bin" /usr/local/bin; do
+        if [ -n "$d" ] && [ -x "$d/pm2" ]; then PATH="$d:$PATH"; export PATH; break; fi
+      done
+    fi
+    """
+
     private static var pm2Command: String {
         let script = """
+        \(nodePathSetup)
         if command -v pm2 >/dev/null 2>&1; then
           echo "\(pm2Begin)"
           pm2 jlist 2>/dev/null
@@ -489,7 +502,7 @@ nonisolated extension SSHService {
         input: String?,
         onOutput: @escaping @Sendable @MainActor (String) -> Void
     ) async throws -> (code: Int, output: String) {
-        let wrapped = "(\n\(script)\n) 2>&1\necho \"\(exitMarker)$?\""
+        let wrapped = "\(nodePathSetup)\n(\n\(script)\n) 2>&1\necho \"\(exitMarker)$?\""
         let shellCommand = "bash -ilc \(shellQuoted(wrapped))"
         let command = sudoPassword == nil ? shellCommand : "sudo -S -p '' -H -- \(shellCommand)"
         
