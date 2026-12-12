@@ -82,6 +82,67 @@ struct EnvDocumentTests {
         #expect(document.duplicateKeys == ["A"])
     }
     
+    @Test func editingValueKeepsStyleAndOtherLines () throws {
+        var document = EnvDocument(parsing: "# db\nexport HOST='old' # main\nPORT=5432\n")
+        let host = try #require(entry("HOST", in: document))
+        
+        document.update(host.id, value: "new")
+        
+        #expect(document.serialized() == "# db\nexport HOST='new' # main\nPORT=5432\n")
+        #expect(document.changeCount == 1)
+    }
+    
+    @Test func revertingValueRestoresOriginalLine () throws {
+        var document = EnvDocument(parsing: "A=\"x\"   # spaced\n")
+        let a = try #require(entry("A", in: document))
+        
+        document.update(a.id, value: "y")
+        document.update(a.id, value: "x")
+        
+        #expect(document.serialized() == "A=\"x\"   # spaced\n")
+        #expect(document.changeCount == 0)
+    }
+    
+    @Test func quotesValuesThatNeedIt () throws {
+        var document = EnvDocument(parsing: "A=1\n")
+        let a = try #require(entry("A", in: document))
+        
+        document.update(a.id, value: "has space # and \"quote\"\nline2")
+        
+        #expect(document.serialized() == "A=\"has space # and \\\"quote\\\"\\nline2\"\n")
+        #expect(EnvDocument(parsing: document.serialized()).entries.first?.value == "has space # and \"quote\"\nline2")
+    }
+    
+    @Test func addAndDeleteEntries () throws {
+        var document = EnvDocument(parsing: "A=1\nB=2")
+        let b = try #require(entry("B", in: document))
+        
+        document.setDeleted(b.id, true)
+        let added = document.append(key: "C", value: "3")
+        
+        #expect(document.serialized() == "A=1\nC=3")
+        #expect(document.changeCount == 2)
+        
+        document.setDeleted(b.id, false)
+        document.setDeleted(added, true)
+        
+        #expect(document.serialized() == "A=1\nB=2")
+        #expect(document.changeCount == 0)
+    }
+    
+    @Test func validatesEditedKeys () throws {
+        var document = EnvDocument(parsing: "A=1\n")
+        let empty = document.append()
+        let invalid = document.append(key: "1BAD", value: "x")
+        let duplicate = document.append(key: "A", value: "2")
+        
+        let errors = document.validationErrors
+        #expect(errors[empty] != nil)
+        #expect(errors[invalid] != nil)
+        #expect(errors[duplicate] != nil)
+        #expect(errors.count == 3)
+    }
+    
     @Test(arguments: [
         "",
         "A=1",

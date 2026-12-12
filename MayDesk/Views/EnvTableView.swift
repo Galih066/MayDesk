@@ -8,8 +8,9 @@
 import SwiftUI
 
 struct EnvTableView: View {
-    let document: EnvDocument
+    @Binding var document: EnvDocument
     let showAll: Bool
+    let isEditing: Bool
     
     @State private var revealed: Set<EnvEntry.ID> = []
     
@@ -20,18 +21,22 @@ struct EnvTableView: View {
         let isVisible: Bool
         let canToggle: Bool
         let isDuplicate: Bool
+        let error: String?
         
         var id: EnvEntry.ID { entry.id }
     }
     
     private var rows: [Row] {
         let duplicates = document.duplicateKeys
+        let errors = document.validationErrors
+        
         return document.entries.map { entry in
             Row(
                 entry: entry,
                 isVisible: showAll || revealed.contains(entry.id),
-                canToggle: !showAll && !entry.value.isEmpty,
-                isDuplicate: duplicates.contains(entry.key)
+                canToggle: !showAll && !entry.value.isEmpty && !entry.isDeleted,
+                isDuplicate: duplicates.contains(entry.key),
+                error: errors[entry.id]
             )
         }
     }
@@ -41,17 +46,14 @@ struct EnvTableView: View {
         
         VStack(spacing: 0) {
             Table(rows) {
+                TableColumn("") { row in
+                    marker(row)
+                        .frame(maxWidth: .infinity)
+                }
+                .width(16)
+                
                 TableColumn("Key") { row in
-                    HStack(spacing: 6) {
-                        Text(row.entry.key)
-                            .monospaced()
-                            .textSelection(.enabled)
-                        if row.isDuplicate {
-                            Image(systemName: "exclamationmark.triangle.fill")
-                                .foregroundStyle(.orange)
-                                .help("\(row.entry.key) appears more than once. The app usually uses the last one.")
-                        }
-                    }
+                    keyCell(row)
                 }
                 .width(min: 120, ideal: 200)
                 
@@ -61,21 +63,13 @@ struct EnvTableView: View {
                 .width(min: 160, ideal: 320)
                 
                 TableColumn("") { row in
-                    if row.canToggle {
-                        Button(row.isVisible ? "Hide" : "Show", systemImage: row.isVisible ? "eye.slash" : "eye") {
-                            toggle(row.id)
-                        }
-                        .labelStyle(.iconOnly)
-                        .buttonStyle(.borderless)
-                        .help(row.isVisible ? "Hide value" : "Show value")
-                        .pointerStyle(.link)
+                    actions(row)
                         .frame(maxWidth: .infinity)
-                    }
                 }
-                .width(32)
+                .width(56)
             }
             .overlay {
-                if rows.isEmpty {
+                if rows.isEmpty, !isEditing {
                     ContentUnavailableView(
                         "No variables",
                         systemImage: "list.bullet.rectangle",
@@ -84,7 +78,71 @@ struct EnvTableView: View {
                 }
             }
             
+            if isEditing {
+                HStack {
+                    Button("Add Variable", systemImage: "plus") {
+                        let id = document.append()
+                        revealed.insert(id)
+                    }
+                    .buttonStyle(.borderless)
+                    .pointerStyle(.link)
+                    Spacer()
+                }
+                .padding(.horizontal)
+                .padding(.top, 8)
+            }
+            
             footer
+        }
+    }
+    
+    @ViewBuilder
+    private func marker (_ row: Row) -> some View {
+        let entry = row.entry
+        
+        if entry.isDeleted {
+            Image(systemName: "minus.circle.fill")
+                .foregroundStyle(.red)
+                .help("Will be removed")
+        } else if entry.isNew {
+            Image(systemName: "plus.circle.fill")
+                .foregroundStyle(.green)
+                .help("New")
+        } else if entry.isEdited {
+            Circle()
+                .fill(.orange)
+                .frame(width: 8, height: 8)
+                .help("Changed")
+        }
+    }
+    
+    @ViewBuilder
+    private func keyCell (_ row: Row) -> some View {
+        let entry = row.entry
+        
+        HStack(spacing: 6) {
+            if isEditing, !entry.isDeleted {
+                TextField("KEY", text: keyBinding(row.id))
+                    .textFieldStyle(.roundedBorder)
+                    .monospaced()
+                    .foregroundStyle(row.error == nil ? Color.primary : Color.red)
+                if let error = row.error {
+                    Image(systemName: "xmark.octagon.fill")
+                        .foregroundStyle(.red)
+                        .help(error)
+                }
+            } else {
+                Text(entry.key)
+                    .monospaced()
+                    .strikethrough(entry.isDeleted)
+                    .foregroundStyle(entry.isDeleted ? .secondary : .primary)
+                    .textSelection(.enabled)
+                if row.isDuplicate, !entry.isDeleted {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                        .help("\(entry.key) appears more than once. The app usually uses the last one.")
+                }
+            }
         }
     }
     
@@ -93,11 +151,20 @@ struct EnvTableView: View {
         let entry = row.entry
         
         HStack(spacing: 6) {
-            if entry.value.isEmpty {
+            if isEditing, !entry.isDeleted, !entry.isMultiline {
+                if row.isVisible {
+                    TextField("value", text: valueBinding(row.id))
+                        .textFieldStyle(.roundedBorder)
+                        .monospaced()
+                } else {
+                    SecureField("value", text: valueBinding(row.id))
+                        .textFieldStyle(.roundedBorder)
+                }
+            } else if entry.value.isEmpty {
                 Text("empty")
                     .italic()
                     .foregroundStyle(.secondary)
-            } else if row.isVisible {
+            } else if row.isVisible, !entry.isDeleted {
                 Text(entry.value)
                     .monospaced()
                     .lineLimit(1)
@@ -107,10 +174,12 @@ struct EnvTableView: View {
             } else {
                 Text(mask)
                     .foregroundStyle(.secondary)
+                    .strikethrough(entry.isDeleted)
             }
             
             if entry.isMultiline {
                 EnvTag(text: "multi-line")
+                    .help(isEditing ? "Multi-line values can only be edited in Raw." : "")
             }
             if let comment = entry.comment {
                 Image(systemName: "text.bubble")
@@ -118,6 +187,50 @@ struct EnvTableView: View {
                     .help(comment)
             }
         }
+    }
+    
+    @ViewBuilder
+    private func actions (_ row: Row) -> some View {
+        HStack(spacing: 6) {
+            if row.canToggle {
+                Button(row.isVisible ? "Hide" : "Show", systemImage: row.isVisible ? "eye.slash" : "eye") {
+                    toggle(row.id)
+                }
+                .help(row.isVisible ? "Hide value" : "Show value")
+            }
+            
+            if isEditing {
+                if row.entry.isDeleted {
+                    Button("Undo", systemImage: "arrow.uturn.backward") {
+                        document.setDeleted(row.id, false)
+                    }
+                    .help("Keep this variable")
+                } else {
+                    Button("Delete", systemImage: "trash") {
+                        document.setDeleted(row.id, true)
+                        revealed.remove(row.id)
+                    }
+                    .help("Remove this variable")
+                }
+            }
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(.borderless)
+        .pointerStyle(.link)
+    }
+    
+    private func keyBinding (_ id: EnvEntry.ID) -> Binding<String> {
+        Binding(
+            get: { document.entry(id)?.key ?? "" },
+            set: { document.update(id, key: $0) }
+        )
+    }
+    
+    private func valueBinding (_ id: EnvEntry.ID) -> Binding<String> {
+        Binding(
+            get: { document.entry(id)?.value ?? "" },
+            set: { document.update(id, value: $0) }
+        )
     }
     
     private func toggle (_ id: EnvEntry.ID) {

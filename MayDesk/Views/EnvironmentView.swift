@@ -118,9 +118,22 @@ private struct EnvFileViewer: View {
     @State private var reloadCount = 0
     @State private var mode: Mode = .table
     @State private var showAll = false
+    @State private var isEditing = false
     
     private var selectedFile: EnvFileInfo? {
         files.first { $0.name == selectedName }
+    }
+    
+    private var changeCount: Int {
+        document?.changeCount ?? 0
+    }
+    
+    private var hasPendingEdits: Bool {
+        isEditing || changeCount > 0
+    }
+    
+    private var canEdit: Bool {
+        content != nil && document != nil && !(selectedFile?.isTemplate ?? true)
     }
     
     private var isLoading: Bool {
@@ -162,7 +175,8 @@ private struct EnvFileViewer: View {
                 }
                 .labelsHidden()
                 .fixedSize()
-                .disabled(files.isEmpty || isLoading)
+                .disabled(files.isEmpty || isLoading || hasPendingEdits)
+                .help(hasPendingEdits ? "Finish or revert your changes before switching files." : "")
                 .pointerStyle(.link)
                 
                 if let file = selectedFile {
@@ -202,16 +216,75 @@ private struct EnvFileViewer: View {
                     .pointerStyle(.link)
                 }
                 
+                if canEdit, !isEditing {
+                    Button("Edit", systemImage: "pencil") {
+                        isEditing = true
+                        mode = .table
+                    }
+                    .disabled(isLoading)
+                    .pointerStyle(.link)
+                }
+                
                 Button("Reload", systemImage: "arrow.clockwise") {
                     needsListing = true
                     reloadCount += 1
                 }
                 .labelStyle(.iconOnly)
-                .help("Reload from the server")
-                .disabled(isLoading)
+                .help(hasPendingEdits ? "Finish or revert your changes before reloading." : "Reload from the server")
+                .disabled(isLoading || hasPendingEdits)
+                .pointerStyle(.link)
+            }
+            
+            if isEditing || changeCount > 0 {
+                editBar
+            }
+        }
+    }
+    
+    private var editBar: some View {
+        let issues = document?.validationErrors.count ?? 0
+        
+        return HStack(spacing: 10) {
+            Image(systemName: "pencil.circle.fill")
+                .foregroundStyle(.tint)
+            Text(changeCount == 0 ? "No changes yet" : "\(changeCount) \(changeCount == 1 ? "change" : "changes") · not saved")
+                .foregroundStyle(changeCount == 0 ? .secondary : .primary)
+            if issues > 0 {
+                Text("\(issues) \(issues == 1 ? "issue" : "issues") to fix")
+                    .foregroundStyle(.red)
+            }
+            
+            Spacer()
+            
+            Button("Revert") {
+                revert()
+            }
+            .disabled(changeCount == 0)
+            .pointerStyle(.link)
+            
+            if isEditing {
+                Button("Done") {
+                    isEditing = false
+                }
+                .buttonStyle(.borderedProminent)
+                .pointerStyle(.link)
+            } else {
+                Button("Edit") {
+                    isEditing = true
+                    mode = .table
+                }
                 .pointerStyle(.link)
             }
         }
+        .font(.callout)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.tint.opacity(0.08), in: .rect(cornerRadius: 8))
+    }
+    
+    private func revert () {
+        guard let content else { return }
+        document = EnvDocument(parsing: content.text)
     }
     
     @ViewBuilder
@@ -234,16 +307,25 @@ private struct EnvFileViewer: View {
         case .loading, .loaded:
             if let content {
                 Group {
-                    if mode == .table, let document {
-                        EnvTableView(document: document, showAll: showAll)
+                    if mode == .table, let binding = Binding($document) {
+                        EnvTableView(document: binding, showAll: showAll, isEditing: isEditing)
                             .id("\(content.name)|\(content.hash)")
                     } else {
-                        ScrollView {
-                            Text(content.text.isEmpty ? " " : content.text)
-                                .font(.callout.monospaced())
-                                .textSelection(.enabled)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding()
+                        let text = document?.serialized() ?? content.text
+                        VStack(alignment: .leading, spacing: 0) {
+                            if changeCount > 0 {
+                                Text("Preview of the file with your changes. Not saved yet.")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .padding([.horizontal, .top])
+                            }
+                            ScrollView {
+                                Text(text.isEmpty ? " " : text)
+                                    .font(.callout.monospaced())
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding()
+                            }
                         }
                     }
                 }
@@ -301,6 +383,7 @@ private struct EnvFileViewer: View {
         if newContent?.name != content?.name {
             showAll = false
         }
+        isEditing = false
         content = newContent
         document = newContent.map { EnvDocument(parsing: $0.text) }
     }

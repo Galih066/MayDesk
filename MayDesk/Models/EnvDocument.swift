@@ -22,9 +22,73 @@ nonisolated struct EnvEntry: Sendable, Equatable, Identifiable {
     var hasExport: Bool
     var comment: String?
     var raw: String
+    var parsedKey: String? = nil
+    var parsedValue: String? = nil
+    var isDeleted = false
     
     var isMultiline: Bool {
-        raw.contains("\n")
+        raw.contains("\n") || value.contains("\n")
+    }
+    
+    var isNew: Bool {
+        parsedKey == nil
+    }
+    
+    var isEdited: Bool {
+        !isNew && (key != parsedKey || value != parsedValue)
+    }
+    
+    var isChanged: Bool {
+        isNew || isEdited || isDeleted
+    }
+    
+    var output: String {
+        isNew || isEdited ? rendered : raw
+    }
+    
+    var rendered: String {
+        var line = (hasExport ? "export " : "") + key + "=" + Self.encode(value, preferring: quote)
+        if let comment {
+            line += " " + comment
+        }
+        return line
+    }
+    
+    static func encode (_ value: String, preferring quote: Quote) -> String {
+        let hasNewline = value.contains("\n") || value.contains("\r")
+        
+        switch quote {
+        case .single where !value.contains("'") && !hasNewline:
+            return "'\(value)'"
+        case .backtick where !value.contains("`") && !hasNewline:
+            return "`\(value)`"
+        case .double:
+            return doubleQuoted(value)
+        default:
+            return needsQuoting(value) ? doubleQuoted(value) : value
+        }
+    }
+    
+    private static func needsQuoting (_ value: String) -> Bool {
+        if value.isEmpty { return false }
+        if value != value.trimmingCharacters(in: .whitespaces) { return true }
+        if value.hasPrefix("#") || value.contains(" #") || value.contains("\t#") { return true }
+        return value.contains { "\"'`\n\r".contains($0) }
+    }
+    
+    private static func doubleQuoted (_ value: String) -> String {
+        var result = "\""
+        for character in value {
+            switch character {
+            case "\\": result += "\\\\"
+            case "\"": result += "\\\""
+            case "\n": result += "\\n"
+            case "\r": result += "\\r"
+            case "\r\n": result += "\\r\\n"
+            default: result.append(character)
+            }
+        }
+        return result + "\""
     }
 }
 
@@ -60,10 +124,69 @@ nonisolated struct EnvDocument: Sendable, Equatable {
     var duplicateKeys: Set<String> {
         var seen: Set<String> = []
         var duplicates: Set<String> = []
-        for entry in entries where !seen.insert(entry.key).inserted {
+        for entry in entries where !entry.isDeleted && !seen.insert(entry.key).inserted {
             duplicates.insert(entry.key)
         }
         return duplicates
+    }
+    
+    var changeCount: Int {
+        entries.filter(\.isChanged).count
+    }
+    
+    var validationErrors: [EnvEntry.ID: String] {
+        let duplicates = duplicateKeys
+        var errors: [EnvEntry.ID: String] = [:]
+        
+        for entry in entries where !entry.isDeleted && (entry.isNew || entry.isEdited) {
+            if entry.key.isEmpty {
+                errors[entry.id] = "Key is required."
+            } else if entry.key.wholeMatch(of: /[A-Za-z_][A-Za-z0-9_.\-]*/) == nil {
+                errors[entry.id] = "Use letters, numbers, _ . or - only, and don't start with a number."
+            } else if duplicates.contains(entry.key) {
+                errors[entry.id] = "\(entry.key) is already used in this file."
+            }
+        }
+        return errors
+    }
+    
+    func entry (_ id: EnvEntry.ID) -> EnvEntry? {
+        entries.first { $0.id == id }
+    }
+    
+    mutating func update (_ id: EnvEntry.ID, key: String? = nil, value: String? = nil) {
+        modify(id) { entry in
+            if let key { entry.key = key }
+            if let value { entry.value = value }
+        }
+    }
+    
+    mutating func setDeleted (_ id: EnvEntry.ID, _ isDeleted: Bool) {
+        if isDeleted, entry(id)?.isNew == true {
+            lines.removeAll { line in
+                if case .entry(let entry) = line { return entry.id == id }
+                return false
+            }
+            return
+        }
+        modify(id) { $0.isDeleted = isDeleted }
+    }
+    
+    @discardableResult
+    mutating func append (key: String = "", value: String = "") -> EnvEntry.ID {
+        let entry = EnvEntry(key: key, value: value, quote: .none, hasExport: false, comment: nil, raw: "")
+        lines.append(.entry(entry))
+        return entry.id
+    }
+    
+    private mutating func modify (_ id: EnvEntry.ID, _ change: (inout EnvEntry) -> Void) {
+        guard let index = lines.firstIndex(where: { line in
+            if case .entry(let entry) = line { return entry.id == id }
+            return false
+        }), case .entry(var entry) = lines[index] else { return }
+        
+        change(&entry)
+        lines[index] = .entry(entry)
     }
     
     init (parsing text: String) {
@@ -83,9 +206,9 @@ nonisolated struct EnvDocument: Sendable, Equatable {
     }
     
     func serialized () -> String {
-        var text = lines.map { line in
+        var text = lines.compactMap { line -> String? in
             switch line {
-            case .entry(let entry): return entry.raw
+            case .entry(let entry): return entry.isDeleted ? nil : entry.output
             case .other(let text): return text
             }
         }
@@ -128,13 +251,16 @@ nonisolated struct EnvDocument: Sendable, Equatable {
                 if let closing {
                     let inner = String(body[..<closing])
                     let after = String(body[body.index(after: closing)...])
+                    let value = quote == .double ? unescape(inner) : inner
                     lines.append(.entry(EnvEntry(
                         key: key,
-                        value: quote == .double ? unescape(inner) : inner,
+                        value: value,
                         quote: quote,
                         hasExport: hasExport,
                         comment: comment(in: after),
-                        raw: rawLines[index...last].joined(separator: "\n")
+                        raw: rawLines[index...last].joined(separator: "\n"),
+                        parsedKey: key,
+                        parsedValue: value
                     )))
                     index = last + 1
                     continue
@@ -148,7 +274,9 @@ nonisolated struct EnvDocument: Sendable, Equatable {
                 quote: .none,
                 hasExport: hasExport,
                 comment: comment,
-                raw: line
+                raw: line,
+                parsedKey: key,
+                parsedValue: value
             )))
             index += 1
         }
