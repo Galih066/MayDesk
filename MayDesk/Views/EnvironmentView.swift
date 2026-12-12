@@ -171,6 +171,8 @@ private struct EnvFileViewer: View {
     @State private var restorable: EnvDraft?
     @State private var droppedDraft = false
     @State private var pendingAction: PendingAction?
+    @State private var applyRequest: EnvApplyRequest?
+    @State private var appliedFile: String?
     
     private let drafts = EnvDraftStore.shared
     
@@ -233,6 +235,16 @@ private struct EnvFileViewer: View {
             }
         } message: {
             Text("These changes aren't on the server yet.")
+        }
+        .sheet(item: $applyRequest) { request in
+            EnvApplySheet(
+                request: request,
+                onApplied: { applied($0) },
+                onReload: {
+                    pendingAction = .reload
+                    performPendingAction()
+                }
+            )
         }
     }
     
@@ -321,8 +333,27 @@ private struct EnvFileViewer: View {
                 droppedBanner
             } else if isEditing || isModified {
                 editBar
+            } else if let appliedFile {
+                appliedBanner(appliedFile)
             }
         }
+    }
+    
+    private func appliedBanner (_ name: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+            Text("Saved to the server. The previous version is in \(name).bak.")
+            Spacer()
+            Button("OK") {
+                appliedFile = nil
+            }
+            .pointerStyle(.link)
+        }
+        .font(.callout)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.green.opacity(0.12), in: .rect(cornerRadius: 8))
     }
     
     private var fileSelection: Binding<String?> {
@@ -395,7 +426,7 @@ private struct EnvFileViewer: View {
             changes = "No changes yet"
         }
         let summary = isEditing || !isModified ? changes : "\(changes) saved · not on the server yet"
-
+        
         return HStack(spacing: 10) {
             Image(systemName: isEditing ? "pencil.circle.fill" : "tray.full.fill")
                 .foregroundStyle(.tint)
@@ -427,6 +458,16 @@ private struct EnvFileViewer: View {
                     startEditing()
                 }
                 .pointerStyle(.link)
+                
+                if isModified {
+                    Button("Apply to Server…") {
+                        prepareApply()
+                    }
+                    .help(issues > 0 ? "Fix the issues before applying." : "Write these changes to \(content?.name ?? "the file") on the server.")
+                    .buttonStyle(.borderedProminent)
+                    .disabled(issues > 0 || isLoading)
+                    .pointerStyle(.link)
+                }
             }
         }
         .font(.callout)
@@ -485,7 +526,7 @@ private struct EnvFileViewer: View {
             }
         )
     }
-
+    
     private var rawTextBinding: Binding<String> {
         Binding(
             get: { rawText ?? "" },
@@ -496,7 +537,7 @@ private struct EnvFileViewer: View {
             }
         )
     }
-
+    
     private func rawEditor (_ text: Binding<String>) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Label("Values are visible in Raw mode.", systemImage: "eye")
@@ -511,7 +552,7 @@ private struct EnvFileViewer: View {
     private func rawPreview (_ text: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             if isModified {
-                Text("Preview of the file with your changes. Not saved yet.")
+                Text("Preview of the file with your changes. Not on the server yet.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding([.horizontal, .top])
@@ -574,6 +615,29 @@ private struct EnvFileViewer: View {
             EnvDraft(baseHash: content.hash, document: document, rawText: rawText, changeCount: changeCount),
             for: key
         )
+    }
+    
+    private func prepareApply () {
+        guard let content, let liveDocument, liveDocument.validationErrors.isEmpty else { return }
+        let summary = liveDocument.changeSummary
+        applyRequest = EnvApplyRequest(
+            serverName: serverName,
+            folder: folder,
+            fileName: content.name,
+            target: target,
+            baseHash: content.hash,
+            text: liveDocument.serialized(),
+            added: summary.added,
+            changed: summary.changed,
+            removed: summary.removed,
+            isTracked: selectedFile?.isTracked ?? false
+        )
+    }
+    
+    private func applied (_ newContent: EnvFileContent) {
+        drafts.discard(EnvDraftKey(locationID: locationID, fileName: newContent.name))
+        setContent(newContent)
+        appliedFile = newContent.name
     }
     
     private func discardCurrentDraft () {
@@ -652,6 +716,7 @@ private struct EnvFileViewer: View {
         rawText = nil
         droppedDraft = false
         restorable = nil
+        appliedFile = nil
         
         if let newContent, let draft = drafts.draft(for: EnvDraftKey(locationID: locationID, fileName: newContent.name)) {
             if draft.baseHash == newContent.hash {

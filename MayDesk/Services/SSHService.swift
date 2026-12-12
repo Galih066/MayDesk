@@ -152,18 +152,23 @@ nonisolated enum SSHService {
         }
     }
     
-    static func run (_ command: String, on client: SSHClient, sudoPassword: String?) async throws -> String {
-        guard let sudoPassword else {
+    static func run (_ command: String, on client: SSHClient, sudoPassword: String?, input: String? = nil) async throws -> String {
+        if sudoPassword == nil, input == nil {
             return String(buffer: try await client.executeCommand(command))
         }
-        
+
         var stdout = ""
         var stderr = ""
-        
+        let fullCommand = sudoPassword == nil ? command : "sudo -S -p '' -H -- \(command)"
+        var stdin = ""
+        if let sudoPassword { stdin += sudoPassword + "\n" }
+        if let input { stdin += input + "\n" }
+        let payload = stdin
+
         do {
-            try await client.withExec("sudo -S -p '' -H -- \(command)") { inbound, outbound in
-                try await outbound.write(ByteBuffer(string: sudoPassword + "\n"))
-                
+            try await client.withExec(fullCommand) { inbound, outbound in
+                try await outbound.write(ByteBuffer(string: payload))
+
                 for try await chunk in inbound {
                     switch chunk {
                     case .stdout(let buffer):
@@ -177,11 +182,11 @@ nonisolated enum SSHService {
                 }
             }
         } catch let error as SSHClient.CommandFailed {
-            throw sudoError(from: stderr) ?? error
+            throw (sudoPassword == nil ? nil : sudoError(from: stderr)) ?? error
         } catch let error as ChannelError {
             switch error {
             case .alreadyClosed, .inputClosed, .outputClosed, .eof, .ioOnClosedChannel:
-                if stdout.isEmpty, let sudoError = sudoError(from: stderr) {
+                if sudoPassword != nil, stdout.isEmpty, let sudoError = sudoError(from: stderr) {
                     throw sudoError
                 }
             default:

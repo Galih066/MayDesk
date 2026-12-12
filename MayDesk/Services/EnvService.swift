@@ -40,9 +40,18 @@ nonisolated enum EnvError: LocalizedError {
     case tooLarge(String, Int)
     case notText(String)
     case unexpectedOutput
+    case changedOnServer(String)
+    case notWritable(String)
+    case writeFailed(String, String)
     
     var errorDescription: String? {
         switch self {
+        case .changedOnServer(let name):
+            return "\(name) was changed on the server after you opened it."
+        case .notWritable(let name):
+            return "No permission to write \(name)."
+        case .writeFailed(let name, let step):
+            return "Couldn't save \(name): \(step)."
         case .folderMissing:
             return "This folder no longer exists on the server. Try rescan."
         case .fileMissing(let name):
@@ -81,6 +90,90 @@ nonisolated extension SSHService {
         try await withSession(target) { client, sudoPassword in
             try await readEnvFile(name, in: folder, on: client, sudoPassword: sudoPassword)
         }
+    }
+    
+    @concurrent
+    static func writeEnvFile (
+        _ target: SSHTarget,
+        folder: String,
+        name: String,
+        expectedHash: String?,
+        text: String
+    ) async throws -> EnvFileContent {
+        try await withSession(target) { client, sudoPassword in
+            let path = envPath(name, in: folder)
+            let hash: String
+            if let expectedHash {
+                hash = expectedHash
+            } else {
+                hash = try await readEnvFile(name, in: folder, on: client, sudoPassword: sudoPassword).hash
+            }
+            let data = Data(text.utf8)
+            let newHash = sha256(data)
+            
+            let command = "sh -c \(shellQuoted(writeScript)) sh \(shellQuoted(path)) \(hash) \(newHash)"
+            let output = try await run(
+                command,
+                on: client,
+                sudoPassword: sudoPassword,
+                input: envPayloadMarker + data.base64EncodedString()
+            )
+            let lines = output.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespaces) }
+            
+            if lines.contains(envWriteOK) {
+                return try await readEnvFile(name, in: folder, on: client, sudoPassword: sudoPassword)
+            }
+            if lines.contains(envNoFile) { throw EnvError.fileMissing(name) }
+            if lines.contains(envNoWrite) { throw EnvError.notWritable(name) }
+            if lines.contains(envChanged) { throw EnvError.changedOnServer(name) }
+            if let failure = lines.first(where: { $0.hasPrefix(envFailPrefix) }) {
+                let step = String(failure.dropFirst(envFailPrefix.count))
+                let message: String
+                switch step {
+                case "payload": message = "the file didn't arrive intact. Nothing was changed"
+                case "tmp": message = "couldn't create a temporary file. Nothing was changed"
+                case "backup": message = "couldn't create the backup \(name).bak. Nothing was changed"
+                case "write": message = "writing failed. The previous version is in \(name).bak"
+                default: message = step
+                }
+                throw EnvError.writeFailed(name, message)
+            }
+            throw EnvError.unexpectedOutput
+        }
+    }
+    
+    static func sha256 (_ data: Data) -> String {
+        SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+    }
+    
+    private static let envPayloadMarker = "MAYDESK_PAYLOAD:"
+    private static let envWriteOK = "__MAYDESK_ENV_WRITE_OK__"
+    private static let envNoWrite = "__MAYDESK_ENV_NO_WRITE__"
+    private static let envChanged = "__MAYDESK_ENV_CHANGED__"
+    private static let envFailPrefix = "__MAYDESK_ENV_FAIL__"
+    
+    private static var writeScript: String {
+        """
+        f="$1"; expected="$2"; newhash="$3"
+        sum() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
+        [ -f "$f" ] || { echo "\(envNoFile)"; exit 0; }
+        [ -w "$f" ] || { echo "\(envNoWrite)"; exit 0; }
+        [ "$(sum "$f")" = "$expected" ] || { echo "\(envChanged)"; exit 0; }
+        p=""; found=no; i=0
+        while [ $i -lt 3 ] && IFS= read -r line; do
+          case "$line" in \(envPayloadMarker)*) p="${line#\(envPayloadMarker)}"; found=yes; break ;; esac
+          i=$((i+1))
+        done
+        [ "$found" = yes ] || { echo "\(envFailPrefix)payload"; exit 0; }
+        tmp=$(mktemp 2>/dev/null) || { echo "\(envFailPrefix)tmp"; exit 0; }
+        { printf '%s' "$p" | base64 -d > "$tmp"; } 2>/dev/null || { printf '%s' "$p" | base64 -D > "$tmp"; } 2>/dev/null
+        [ "$(sum "$tmp")" = "$newhash" ] || { rm -f "$tmp"; echo "\(envFailPrefix)payload"; exit 0; }
+        cp -p -- "$f" "$f.bak" 2>/dev/null || { rm -f "$tmp"; echo "\(envFailPrefix)backup"; exit 0; }
+        cat "$tmp" > "$f" 2>/dev/null || { rm -f "$tmp"; echo "\(envFailPrefix)write"; exit 0; }
+        rm -f "$tmp"
+        echo "\(envWriteOK)"
+        exit 0
+        """
     }
     
     static func defaultEnvFile (in files: [EnvFileInfo]) -> EnvFileInfo? {
@@ -190,7 +283,7 @@ nonisolated extension SSHService {
             throw EnvError.notText(name)
         }
         
-        let hash = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let hash = sha256(data)
         return EnvFileContent(name: name, text: text, hash: hash)
     }
     

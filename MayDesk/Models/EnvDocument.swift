@@ -136,6 +136,27 @@ nonisolated struct EnvDocument: Sendable, Equatable {
         entries.filter(\.isChanged).count
     }
     
+    var changeSummary: (added: [String], changed: [String], removed: [String]) {
+        var added: [String] = []
+        var changed: [String] = []
+        var removed: [String] = []
+        
+        for entry in entries {
+            if entry.isDeleted {
+                if !entry.isNew { removed.append(entry.parsedKey ?? entry.key) }
+            } else if entry.isNew {
+                added.append(entry.key)
+            } else if entry.isEdited {
+                if let parsedKey = entry.parsedKey, parsedKey != entry.key {
+                    changed.append("\(parsedKey) → \(entry.key)")
+                } else {
+                    changed.append(entry.key)
+                }
+            }
+        }
+        return (added, changed, removed)
+    }
+    
     var validationErrors: [EnvEntry.ID: String] {
         let duplicates = duplicateKeys
         var errors: [EnvEntry.ID: String] = [:]
