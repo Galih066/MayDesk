@@ -1,0 +1,98 @@
+//
+//  EnvDocumentTests.swift
+//  MayDeskTests
+//
+//  Created by Galih Dapa Imanda on 11/12/26.
+//
+
+import Testing
+@testable import MayDesk
+
+struct EnvDocumentTests {
+    private func entry (_ key: String, in document: EnvDocument) -> EnvEntry? {
+        document.entries.first { $0.key == key }
+    }
+    
+    @Test func parsesBasicEntries () {
+        let document = EnvDocument(parsing: "A=1\nB = two\nexport C=3\n")
+        
+        #expect(document.entries.map(\.key) == ["A", "B", "C"])
+        #expect(entry("A", in: document)?.value == "1")
+        #expect(entry("B", in: document)?.value == "two")
+        #expect(entry("C", in: document)?.value == "3")
+        #expect(entry("C", in: document)?.hasExport == true)
+    }
+    
+    @Test func keepsCommentsAndBlankLines () {
+        let document = EnvDocument(parsing: "# header\n\nA=1\n  # indented\n")
+        
+        #expect(document.entries.count == 1)
+        #expect(document.keptLineCount == 3)
+        #expect(document.unparsedLines.isEmpty)
+    }
+    
+    @Test func parsesQuotedValues () {
+        let document = EnvDocument(parsing: #"""
+        D="hello world"
+        S='literal $HOME \n'
+        E="line\nnext \"q\""
+        H="a # not comment" # real comment
+        """#)
+        
+        #expect(entry("D", in: document)?.value == "hello world")
+        #expect(entry("D", in: document)?.quote == .double)
+        #expect(entry("S", in: document)?.value == #"literal $HOME \n"#)
+        #expect(entry("S", in: document)?.quote == .single)
+        #expect(entry("E", in: document)?.value == "line\nnext \"q\"")
+        #expect(entry("H", in: document)?.value == "a # not comment")
+        #expect(entry("H", in: document)?.comment == "# real comment")
+    }
+    
+    @Test func parsesInlineCommentsOnUnquotedValues () {
+        let document = EnvDocument(parsing: "A=value # note\nB=pa#ss\nC=\nD= # only comment\n")
+        
+        #expect(entry("A", in: document)?.value == "value")
+        #expect(entry("A", in: document)?.comment == "# note")
+        #expect(entry("B", in: document)?.value == "pa#ss")
+        #expect(entry("C", in: document)?.value == "")
+        #expect(entry("D", in: document)?.value == "")
+        #expect(entry("D", in: document)?.comment == "# only comment")
+    }
+    
+    @Test func parsesMultilineQuotedValues () {
+        let text = "KEY=\"-----BEGIN-----\nabc\n-----END-----\"\nNEXT=1\n"
+        let document = EnvDocument(parsing: text)
+        
+        #expect(document.entries.map(\.key) == ["KEY", "NEXT"])
+        #expect(entry("KEY", in: document)?.value == "-----BEGIN-----\nabc\n-----END-----")
+        #expect(entry("KEY", in: document)?.isMultiline == true)
+    }
+    
+    @Test func unterminatedQuoteFallsBackToSingleLine () {
+        let document = EnvDocument(parsing: "A=\"open\nB=2\n")
+        
+        #expect(document.entries.map(\.key) == ["A", "B"])
+        #expect(entry("A", in: document)?.value == "\"open")
+    }
+    
+    @Test func reportsUnparsedLinesAndDuplicates () {
+        let document = EnvDocument(parsing: "A=1\nnot a variable\nMY KEY=x\nA=2\n")
+        
+        #expect(document.unparsedLines == ["not a variable", "MY KEY=x"])
+        #expect(document.duplicateKeys == ["A"])
+    }
+    
+    @Test(arguments: [
+        "",
+        "A=1",
+        "A=1\n",
+        "# c\n\nA=1 # x\nexport B='y'\nC=\"m\nl\"\n",
+        "A=1\r\nB=2\r\n",
+        "A=1\nB=2\r\nC=3",
+        "  weird line\n\n\n",
+        "KEY=\"unterminated\nOTHER=1"
+    ])
+    func roundTripsUnchanged (_ text: String) {
+        #expect(EnvDocument(parsing: text).serialized() == text)
+    }
+}

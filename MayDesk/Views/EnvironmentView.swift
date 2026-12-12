@@ -102,12 +102,22 @@ private struct EnvFileViewer: View {
         let reload: Int
     }
     
+    private enum Mode: String, CaseIterable, Identifiable {
+        case table = "Table"
+        case raw = "Raw"
+        
+        var id: String { rawValue }
+    }
+    
     @State private var phase: Phase = .loading
     @State private var files: [EnvFileInfo] = []
     @State private var selectedName: String?
     @State private var content: EnvFileContent?
+    @State private var document: EnvDocument?
     @State private var needsListing = true
     @State private var reloadCount = 0
+    @State private var mode: Mode = .table
+    @State private var showAll = false
     
     private var selectedFile: EnvFileInfo? {
         files.first { $0.name == selectedName }
@@ -170,6 +180,28 @@ private struct EnvFileViewer: View {
                 if isLoading {
                     ProgressView().controlSize(.small)
                 }
+                
+                if content != nil {
+                    if mode == .table {
+                        Toggle(isOn: $showAll) {
+                            Label(showAll ? "Hide All" : "Show All", systemImage: showAll ? "eye.slash" : "eye")
+                        }
+                        .toggleStyle(.button)
+                        .help(showAll ? "Hide all values" : "Show all values")
+                        .pointerStyle(.link)
+                    }
+                    
+                    Picker("View", selection: $mode) {
+                        ForEach(Mode.allCases) { mode in
+                            Text(mode.rawValue).tag(mode)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .fixedSize()
+                    .pointerStyle(.link)
+                }
+                
                 Button("Reload", systemImage: "arrow.clockwise") {
                     needsListing = true
                     reloadCount += 1
@@ -201,12 +233,19 @@ private struct EnvFileViewer: View {
             ProgressView("Reading .env files…")
         case .loading, .loaded:
             if let content {
-                ScrollView {
-                    Text(content.text.isEmpty ? " " : content.text)
-                        .font(.callout.monospaced())
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding()
+                Group {
+                    if mode == .table, let document {
+                        EnvTableView(document: document, showAll: showAll)
+                            .id("\(content.name)|\(content.hash)")
+                    } else {
+                        ScrollView {
+                            Text(content.text.isEmpty ? " " : content.text)
+                                .font(.callout.monospaced())
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding()
+                        }
+                    }
                 }
                 .opacity(isLoading ? 0.5 : 1)
             } else {
@@ -231,7 +270,7 @@ private struct EnvFileViewer: View {
             if needsListing {
                 let result = try await SSHService.openEnvFolder(target, folder: folder, preferred: selectedName)
                 files = result.files
-                content = result.opened
+                setContent(result.opened)
                 needsListing = false
                 
                 let name = result.opened?.name ?? SSHService.defaultEnvFile(in: result.files)?.name
@@ -249,13 +288,21 @@ private struct EnvFileViewer: View {
                 phase = .loaded
                 return
             }
-            content = try await SSHService.readEnvFile(target, folder: folder, name: name)
+            setContent(try await SSHService.readEnvFile(target, folder: folder, name: name))
             phase = .loaded
         } catch {
             guard !Task.isCancelled else { return }
-            content = nil
+            setContent(nil)
             phase = .failed(message(for: error))
         }
+    }
+    
+    private func setContent (_ newContent: EnvFileContent?) {
+        if newContent?.name != content?.name {
+            showAll = false
+        }
+        content = newContent
+        document = newContent.map { EnvDocument(parsing: $0.text) }
     }
     
     private func message (for error: Error) -> String {
@@ -283,7 +330,7 @@ private struct EnvBadge: View {
 private struct LocationRow: View {
     let location: EnvLocation
     let isSelected: Bool
-
+    
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             icon
