@@ -37,6 +37,7 @@ struct EnvironmentView: View {
     
     @State private var selection: EnvLocation.ID?
     @State private var pendingSelection: EnvLocation.ID?
+    @State private var showBatch = false
     
     private let drafts = EnvDraftStore.shared
     
@@ -69,6 +70,26 @@ struct EnvironmentView: View {
             }
         } message: {
             Text("These changes aren't on the server yet.")
+        }
+        .toolbar {
+            ToolbarItem(placement: .primaryAction) {
+                Button("Batch Edit…", systemImage: "square.stack.3d.up") {
+                    showBatch = true
+                }
+                .help("Set or remove variables across several locations")
+                .disabled(batchTargets.isEmpty)
+                .pointerStyle(.link)
+            }
+        }
+        .sheet(isPresented: $showBatch) {
+            EnvBatchSheet(targets: batchTargets)
+        }
+    }
+    
+    private var batchTargets: [EnvBatchTarget] {
+        locations.compactMap { location in
+            guard location.isReady, let target = location.target, let path = location.path else { return nil }
+            return EnvBatchTarget(id: location.id, serverName: location.serverName, folder: path, target: target)
         }
     }
     

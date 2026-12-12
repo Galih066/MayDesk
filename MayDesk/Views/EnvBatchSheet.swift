@@ -1,0 +1,409 @@
+//
+//  EnvBatchSheet.swift
+//  MayDesk
+//
+//  Created by Galih Dapa Imanda on 12/12/26.
+//
+
+import SwiftUI
+
+struct EnvBatchTarget: Identifiable, Sendable {
+    let id: String
+    let serverName: String
+    let folder: String
+    let target: SSHTarget
+}
+
+private struct BatchRow: Identifiable {
+    enum State {
+        case loading
+        case failed(String)
+        case skipped(String)
+        case ready(EnvBatchResult, hash: String, isTracked: Bool)
+    }
+    
+    let target: EnvBatchTarget
+    var state: State = .loading
+    var isSelected = false
+    var hasDraft = false
+    
+    var id: String { target.id }
+    
+    var result: EnvBatchResult? {
+        if case .ready(let result, _, _) = state { return result }
+        return nil
+    }
+    
+    var isSelectable: Bool {
+        result?.hasChanges ?? false
+    }
+}
+
+struct EnvBatchSheet: View {
+    let targets: [EnvBatchTarget]
+    
+    @Environment(\.dismiss) private var dismiss
+    
+    private enum Phase {
+        case compose
+        case preview
+    }
+    
+    @State private var phase: Phase = .compose
+    @State private var fileName = ".env"
+    @State private var operations = [EnvBatchOperation()]
+    @State private var revealed: Set<EnvBatchOperation.ID> = []
+    @State private var rows: [BatchRow] = []
+    @State private var previewTask: Task<Void, Never>?
+    
+    private let drafts = EnvDraftStore.shared
+    
+    private var operationErrors: [EnvBatchOperation.ID: String] {
+        EnvBatch.validationErrors(operations)
+    }
+    
+    private var fileNameError: String? {
+        let name = fileName.trimmingCharacters(in: .whitespaces)
+        if name != ".env" && !name.hasPrefix(".env.") { return "File name must be .env or start with .env." }
+        if name.contains("/") { return "File name can't contain /." }
+        if [".example", ".sample", ".template", ".dist"].contains(where: { name.hasSuffix($0) }) { return "Templates are read-only." }
+        if name.hasSuffix(".bak") { return "Backups can't be edited." }
+        return nil
+    }
+    
+    private var canPreview: Bool {
+        !operations.isEmpty && operationErrors.isEmpty && fileNameError == nil && !targets.isEmpty
+    }
+    
+    private var isLoading: Bool {
+        rows.contains { if case .loading = $0.state { true } else { false } }
+    }
+    
+    private var selectedCount: Int {
+        rows.filter(\.isSelected).count
+    }
+    
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Batch Edit").font(.title3.weight(.semibold))
+                Text(phase == .compose
+                     ? "Set or remove variables in the same file across \(targets.count) \(targets.count == 1 ? "location" : "locations")."
+                     : "Review what changes in \(fileName.trimmingCharacters(in: .whitespaces)) at each location. Values are never shown here.")
+                    .foregroundStyle(.secondary)
+            }
+            
+            switch phase {
+            case .compose:
+                composeContent
+            case .preview:
+                previewContent
+            }
+            
+            footer
+        }
+        .padding(20)
+        .frame(width: 720, height: 520)
+        .onDisappear { previewTask?.cancel() }
+    }
+    
+    private var composeContent: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Text("File")
+                TextField("File", text: $fileName, prompt: Text(".env"))
+                    .textFieldStyle(.roundedBorder)
+                    .monospaced()
+                    .frame(width: 200)
+                    .labelsHidden()
+                if let fileNameError {
+                    Text(fileNameError)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+            
+            Divider()
+            
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach($operations) { $operation in
+                        operationRow($operation)
+                    }
+                    
+                    Button("Add Operation", systemImage: "plus") {
+                        operations.append(EnvBatchOperation())
+                    }
+                    .buttonStyle(.borderless)
+                    .pointerStyle(.link)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            
+            if targets.isEmpty {
+                Text("No locations are ready. Wait for the scan to finish or rescan.")
+                    .font(.callout)
+                    .foregroundStyle(.orange)
+            }
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
+    }
+    
+    private func operationRow (_ operation: Binding<EnvBatchOperation>) -> some View {
+        let id = operation.wrappedValue.id
+        let isRevealed = revealed.contains(id)
+        let error = operationErrors[id]
+        let showError = error != nil && !operation.wrappedValue.key.isEmpty
+        
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 8) {
+                Picker("Operation", selection: operation.kind) {
+                    ForEach(EnvBatchOperation.Kind.allCases) { kind in
+                        Text(kind.rawValue).tag(kind)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                
+                TextField("Key", text: operation.key, prompt: Text("KEY"))
+                    .textFieldStyle(.roundedBorder)
+                    .monospaced()
+                    .frame(width: 200)
+                    .labelsHidden()
+                
+                if operation.wrappedValue.kind == .set {
+                    Text("=").foregroundStyle(.secondary)
+                    Group {
+                        if isRevealed {
+                            TextField("Value", text: operation.value, prompt: Text("value"))
+                        } else {
+                            SecureField("Value", text: operation.value, prompt: Text("value"))
+                        }
+                    }
+                    .textFieldStyle(.roundedBorder)
+                    .monospaced()
+                    .labelsHidden()
+                    
+                    Button(isRevealed ? "Hide" : "Show", systemImage: isRevealed ? "eye.slash" : "eye") {
+                        if isRevealed {
+                            revealed.remove(id)
+                        } else {
+                            revealed.insert(id)
+                        }
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .pointerStyle(.link)
+                } else {
+                    Spacer()
+                }
+                
+                Button("Remove Operation", systemImage: "minus.circle") {
+                    operations.removeAll { $0.id == id }
+                    revealed.remove(id)
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .disabled(operations.count == 1)
+                .pointerStyle(.link)
+            }
+            
+            if showError, let error {
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(.red)
+            }
+        }
+    }
+    
+    private var previewContent: some View {
+        let keys = operations.map(\.trimmedKey)
+        
+        return ScrollView([.vertical, .horizontal]) {
+            Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 10) {
+                GridRow {
+                    Text("")
+                    Text("Location")
+                    ForEach(keys, id: \.self) { key in
+                        Text(key).monospaced()
+                    }
+                }
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                
+                Divider()
+                
+                ForEach($rows) { $row in
+                    GridRow(alignment: .firstTextBaseline) {
+                        Toggle("Include", isOn: $row.isSelected)
+                            .labelsHidden()
+                            .disabled(!row.isSelectable)
+                        
+                        locationCell(row)
+                        
+                        switch row.state {
+                        case .loading:
+                            ProgressView().controlSize(.small)
+                                .gridCellColumns(max(keys.count, 1))
+                        case .failed(let message):
+                            Text(message)
+                                .foregroundStyle(.red)
+                                .gridCellColumns(max(keys.count, 1))
+                        case .skipped(let reason):
+                            Text(reason)
+                                .foregroundStyle(.secondary)
+                                .gridCellColumns(max(keys.count, 1))
+                        case .ready(let result, _, _):
+                            ForEach(keys, id: \.self) { key in
+                                changeLabel(result.changes[key] ?? .notPresent)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(.vertical, 4)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxHeight: .infinity)
+    }
+    
+    private func locationCell (_ row: BatchRow) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(row.target.serverName).fontWeight(.medium)
+            Text(row.target.folder)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+            HStack(spacing: 4) {
+                if case .ready(_, _, let isTracked) = row.state, isTracked {
+                    BatchBadge(text: "Tracked by git", color: .orange)
+                }
+                if row.hasDraft, row.isSelectable {
+                    BatchBadge(text: "Your unapplied changes here will be dropped", color: .orange)
+                }
+            }
+        }
+        .frame(minWidth: 200, maxWidth: 280, alignment: .leading)
+    }
+    
+    private func changeLabel (_ change: EnvKeyChange) -> some View {
+        let color: Color = switch change {
+        case .add: .green
+        case .update: .orange
+        case .remove: .red
+        case .same, .notPresent: .secondary
+        }
+        return Text(change.label)
+            .font(.callout.weight(change.isChange ? .medium : .regular))
+            .foregroundStyle(color)
+    }
+    
+    @ViewBuilder
+    private var footer: some View {
+        HStack {
+            if phase == .preview {
+                Button("Back") {
+                    previewTask?.cancel()
+                    phase = .compose
+                }
+                .pointerStyle(.link)
+                
+                if !isLoading {
+                    Text("\(selectedCount) of \(rows.count) \(rows.count == 1 ? "location" : "locations") selected")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            
+            Spacer()
+            
+            Button("Cancel", role: .cancel) { dismiss() }
+                .keyboardShortcut(.cancelAction)
+                .pointerStyle(.link)
+            
+            switch phase {
+            case .compose:
+                Button("Preview") { startPreview() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canPreview)
+                    .pointerStyle(.link)
+            case .preview:
+                Button("Apply to \(selectedCount) \(selectedCount == 1 ? "Location" : "Locations")…") { }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(true)
+                    .help("Applying comes in the next step.")
+            }
+        }
+    }
+    
+    private func startPreview () {
+        let name = fileName.trimmingCharacters(in: .whitespaces)
+        fileName = name
+        let operations = operations
+        
+        rows = targets.map { target in
+            BatchRow(
+                target: target,
+                hasDraft: drafts.draft(for: EnvDraftKey(locationID: target.id, fileName: name)) != nil
+            )
+        }
+        phase = .preview
+        
+        previewTask?.cancel()
+        previewTask = Task {
+            await withTaskGroup(of: (String, BatchRow.State).self) { group in
+                for target in targets {
+                    group.addTask {
+                        (target.id, await Self.preview(target, fileName: name, operations: operations))
+                    }
+                }
+                for await (id, state) in group {
+                    guard !Task.isCancelled, let index = rows.firstIndex(where: { $0.id == id }) else { continue }
+                    rows[index].state = state
+                    rows[index].isSelected = rows[index].isSelectable
+                }
+            }
+        }
+    }
+    
+    private nonisolated static func preview (_ target: EnvBatchTarget, fileName: String, operations: [EnvBatchOperation]) async -> BatchRow.State {
+        do {
+            let folder = try await SSHService.openEnvFolder(target.target, folder: target.folder, preferred: fileName)
+            guard let file = folder.files.first(where: { $0.name == fileName }) else {
+                return .skipped("No \(fileName) here. Skipped.")
+            }
+            guard file.isReadable else {
+                return .failed(target.target.useSudo ? "No permission to read \(fileName)." : "No permission to read \(fileName). Turn on Use sudo for this server.")
+            }
+            guard let content = folder.opened, content.name == fileName else {
+                return .failed(file.size > SSHService.envSizeLimit ? "\(fileName) is too large." : "Couldn't read \(fileName).")
+            }
+            
+            let duplicates = EnvBatch.duplicateKeys(in: content.text, among: operations)
+            if !duplicates.isEmpty {
+                return .skipped("Duplicate key \(duplicates.joined(separator: ", ")). Fix it manually first.")
+            }
+            
+            let result = EnvBatch.apply(operations, to: content.text)
+            return .ready(result, hash: content.hash, isTracked: file.isTracked)
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+}
+
+private struct BatchBadge: View {
+    let text: String
+    let color: Color
+    
+    var body: some View {
+        Text(text)
+            .font(.caption2.weight(.medium))
+            .foregroundStyle(color)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 1)
+            .background(color.opacity(0.15), in: .capsule)
+    }
+}
