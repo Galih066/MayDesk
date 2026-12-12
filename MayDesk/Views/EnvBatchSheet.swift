@@ -68,6 +68,12 @@ private struct BatchRow: Identifiable {
     }
 }
 
+nonisolated private enum BatchSnapshot: Sendable {
+    case missing
+    case failed(String)
+    case loaded(text: String, hash: String, isTracked: Bool, keys: Set<String>)
+}
+
 struct EnvBatchSheet: View {
     let targets: [EnvBatchTarget]
     let onApplied: () -> Void
@@ -86,7 +92,8 @@ struct EnvBatchSheet: View {
     @State private var operations = [EnvBatchOperation()]
     @State private var revealed: Set<EnvBatchOperation.ID> = []
     @State private var rows: [BatchRow] = []
-    @State private var previewTask: Task<Void, Never>?
+    @State private var snapshots: [EnvBatchTarget.ID: BatchSnapshot] = [:]
+    @State private var snapshotFile: String?
     @State private var queue: [BatchRow.ID] = []
     @State private var pausedAt: Int?
     @State private var stopRequested = false
@@ -107,6 +114,40 @@ struct EnvBatchSheet: View {
         if [".example", ".sample", ".template", ".dist"].contains(where: { name.hasSuffix($0) }) { return "Templates are read-only." }
         if name.hasSuffix(".bak") { return "Backups can't be edited." }
         return nil
+    }
+    
+    private var validFileName: String? {
+        fileNameError == nil ? fileName.trimmingCharacters(in: .whitespaces) : nil
+    }
+    
+    private var currentSnapshots: [EnvBatchTarget.ID: BatchSnapshot] {
+        snapshotFile != nil && snapshotFile == validFileName ? snapshots : [:]
+    }
+    
+    private var isLoadingKeys: Bool {
+        validFileName != nil && currentSnapshots.count < targets.count
+    }
+    
+    private var readableCount: Int {
+        currentSnapshots.values.filter { if case .loaded = $0 { true } else { false } }.count
+    }
+    
+    private var keyCounts: [String: Int] {
+        var counts: [String: Int] = [:]
+        for snapshot in currentSnapshots.values {
+            if case .loaded(_, _, _, let keys) = snapshot {
+                for key in keys {
+                    counts[key, default: 0] += 1
+                }
+            }
+        }
+        return counts
+    }
+    
+    private var sortedKeys: [(key: String, count: Int)] {
+        keyCounts
+            .map { (key: $0.key, count: $0.value) }
+            .sorted { $0.count != $1.count ? $0.count > $1.count : $0.key < $1.key }
     }
     
     private var canPreview: Bool {
@@ -161,7 +202,9 @@ struct EnvBatchSheet: View {
         .padding(20)
         .frame(width: 720, height: 520)
         .interactiveDismissDisabled(phase == .applying)
-        .onDisappear { previewTask?.cancel() }
+        .task(id: validFileName) {
+            await loadSnapshots(validFileName)
+        }
         .confirmationDialog(
             "Apply to \(selectedCount) \(selectedCount == 1 ? "location" : "locations")?",
             isPresented: $confirmApply,
@@ -261,11 +304,19 @@ struct EnvBatchSheet: View {
                 .labelsHidden()
                 .fixedSize()
                 
-                TextField("Key", text: operation.key, prompt: Text("KEY"))
-                    .textFieldStyle(.roundedBorder)
-                    .monospaced()
-                    .frame(width: 200)
-                    .labelsHidden()
+                HStack(spacing: 2) {
+                    TextField("Key", text: operation.key, prompt: Text("KEY"))
+                        .textFieldStyle(.roundedBorder)
+                        .monospaced()
+                        .labelsHidden()
+                        .textInputSuggestions(suggestions(for: operation.wrappedValue.key), id: \.key) { item in
+                            Text("\(item.key)  ·  \(item.count) of \(readableCount)")
+                                .textInputCompletion(item.key)
+                        }
+                    
+                    keyMenu(operation)
+                }
+                .frame(width: 230)
                 
                 if operation.wrappedValue.kind == .set {
                     Text("=").foregroundStyle(.secondary)
@@ -308,6 +359,68 @@ struct EnvBatchSheet: View {
                 Text(error)
                     .font(.caption)
                     .foregroundStyle(.red)
+            } else {
+                keyHint(operation.wrappedValue)
+            }
+        }
+    }
+    
+    private func suggestions (for text: String) -> [(key: String, count: Int)] {
+        let query = text.trimmingCharacters(in: .whitespaces)
+        guard !query.isEmpty else { return [] }
+        return Array(sortedKeys.filter { $0.key != query && $0.key.localizedCaseInsensitiveContains(query) }.prefix(20))
+    }
+    
+    private func keyMenu (_ operation: Binding<EnvBatchOperation>) -> some View {
+        Menu {
+            if sortedKeys.isEmpty {
+                Text(isLoadingKeys ? "Loading keys…" : "No variables found in \(validFileName ?? "this file")")
+            } else {
+                ForEach(sortedKeys, id: \.key) { item in
+                    Button("\(item.key)  ·  \(item.count) of \(readableCount)") {
+                        operation.key.wrappedValue = item.key
+                    }
+                }
+                if isLoadingKeys {
+                    Divider()
+                    Text("Still loading some locations…")
+                }
+            }
+        } label: {
+            Image(systemName: "chevron.down")
+        }
+        .menuStyle(.button)
+        .buttonStyle(.borderless)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .help("Choose an existing variable")
+        .pointerStyle(.link)
+    }
+    
+    @ViewBuilder
+    private func keyHint (_ operation: EnvBatchOperation) -> some View {
+        let key = operation.trimmedKey
+        if !key.isEmpty {
+            if isLoadingKeys && keyCounts[key] == nil {
+                Text("Checking locations…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
+                let count = keyCounts[key] ?? 0
+                switch (operation.kind, count) {
+                case (.set, 0):
+                    Text("New key. It will be added to every selected location.")
+                        .font(.caption)
+                        .foregroundStyle(.green)
+                case (.remove, 0):
+                    Text("Not found in any location.")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                default:
+                    Text("Exists in \(count) of \(readableCount) \(readableCount == 1 ? "location" : "locations").")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             }
         }
     }
@@ -484,7 +597,6 @@ struct EnvBatchSheet: View {
         HStack {
             if phase == .preview {
                 Button("Back") {
-                    previewTask?.cancel()
                     phase = .compose
                 }
                 .pointerStyle(.link)
@@ -539,30 +651,55 @@ struct EnvBatchSheet: View {
     private func startPreview () {
         let name = fileName.trimmingCharacters(in: .whitespaces)
         fileName = name
-        let operations = operations
+        let available = currentSnapshots
         
         rows = targets.map { target in
-            BatchRow(
+            var row = BatchRow(
                 target: target,
                 hasDraft: drafts.draft(for: EnvDraftKey(locationID: target.id, fileName: name)) != nil
             )
+            if let snapshot = available[target.id] {
+                row.state = Self.state(from: snapshot, fileName: name, operations: operations)
+                row.isSelected = row.isSelectable
+            }
+            return row
         }
         phase = .preview
+    }
+    
+    private func loadSnapshots (_ name: String?) async {
+        guard let name else {
+            snapshots = [:]
+            snapshotFile = nil
+            return
+        }
+        guard name != snapshotFile else { return }
         
-        previewTask?.cancel()
-        previewTask = Task {
-            await withTaskGroup(of: (String, BatchRow.State).self) { group in
-                for target in targets {
-                    group.addTask {
-                        (target.id, await Self.preview(target, fileName: name, operations: operations))
-                    }
+        try? await Task.sleep(for: .milliseconds(400))
+        guard !Task.isCancelled else { return }
+        
+        snapshots = [:]
+        snapshotFile = name
+        
+        await withTaskGroup(of: (String, BatchSnapshot).self) { group in
+            for target in targets {
+                group.addTask {
+                    (target.id, await Self.read(target, fileName: name))
                 }
-                for await (id, state) in group {
-                    guard !Task.isCancelled, let index = rows.firstIndex(where: { $0.id == id }) else { continue }
-                    rows[index].state = state
+            }
+            for await (id, snapshot) in group {
+                guard !Task.isCancelled, snapshotFile == name else { continue }
+                snapshots[id] = snapshot
+                
+                if phase == .preview, let index = rows.firstIndex(where: { $0.id == id }), case .loading = rows[index].state {
+                    rows[index].state = Self.state(from: snapshot, fileName: name, operations: operations)
                     rows[index].isSelected = rows[index].isSelectable
                 }
             }
+        }
+        
+        if Task.isCancelled, snapshotFile == name {
+            snapshotFile = nil
         }
     }
     
@@ -731,10 +868,14 @@ struct EnvBatchSheet: View {
     }
     
     private nonisolated static func preview (_ target: EnvBatchTarget, fileName: String, operations: [EnvBatchOperation]) async -> BatchRow.State {
+        state(from: await read(target, fileName: fileName), fileName: fileName, operations: operations)
+    }
+    
+    private nonisolated static func read (_ target: EnvBatchTarget, fileName: String) async -> BatchSnapshot {
         do {
             let folder = try await SSHService.openEnvFolder(target.target, folder: target.folder, preferred: fileName)
             guard let file = folder.files.first(where: { $0.name == fileName }) else {
-                return .skipped("No \(fileName) here. Skipped.")
+                return .missing
             }
             guard file.isReadable else {
                 return .failed(target.target.useSudo ? "No permission to read \(fileName)." : "No permission to read \(fileName). Turn on Use sudo for this server.")
@@ -742,16 +883,25 @@ struct EnvBatchSheet: View {
             guard let content = folder.opened, content.name == fileName else {
                 return .failed(file.size > SSHService.envSizeLimit ? "\(fileName) is too large." : "Couldn't read \(fileName).")
             }
-            
-            let duplicates = EnvBatch.duplicateKeys(in: content.text, among: operations)
+            let keys = Set(EnvDocument(parsing: content.text).entries.map(\.key))
+            return .loaded(text: content.text, hash: content.hash, isTracked: file.isTracked, keys: keys)
+        } catch {
+            return .failed(error.localizedDescription)
+        }
+    }
+    
+    private nonisolated static func state (from snapshot: BatchSnapshot, fileName: String, operations: [EnvBatchOperation]) -> BatchRow.State {
+        switch snapshot {
+        case .missing:
+            return .skipped("No \(fileName) here. Skipped.")
+        case .failed(let message):
+            return .failed(message)
+        case .loaded(let text, let hash, let isTracked, _):
+            let duplicates = EnvBatch.duplicateKeys(in: text, among: operations)
             if !duplicates.isEmpty {
                 return .skipped("Duplicate key \(duplicates.joined(separator: ", ")). Fix it manually first.")
             }
-            
-            let result = EnvBatch.apply(operations, to: content.text)
-            return .ready(result, hash: content.hash, isTracked: file.isTracked)
-        } catch {
-            return .failed(error.localizedDescription)
+            return .ready(EnvBatch.apply(operations, to: text), hash: hash, isTracked: isTracked)
         }
     }
 }
