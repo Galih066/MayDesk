@@ -14,12 +14,18 @@ struct EnvLocation: Identifiable {
         case unavailable(String)
     }
     
+    enum Restart {
+        case ready(DeployRequest)
+        case unavailable(String)
+    }
+    
     let id: String
     let serverName: String
     let host: String
     let path: String?
     let target: SSHTarget?
     let availability: Availability
+    let restart: Restart
     
     var isReady: Bool {
         availability == .ready
@@ -106,7 +112,7 @@ struct EnvironmentView: View {
     @ViewBuilder
     private var detail: some View {
         if let location = selectedLocation, let target = location.target, let path = location.path {
-            EnvFileViewer(locationID: location.id, serverName: location.serverName, folder: path, target: target)
+            EnvFileViewer(locationID: location.id, serverName: location.serverName, folder: path, target: target, restart: location.restart)
                 .id(location.id)
         } else {
             ContentUnavailableView(
@@ -132,6 +138,7 @@ private struct EnvFileViewer: View {
     let serverName: String
     let folder: String
     let target: SSHTarget
+    let restart: EnvLocation.Restart
     
     private enum Phase {
         case loading
@@ -174,6 +181,7 @@ private struct EnvFileViewer: View {
     @State private var applyRequest: EnvApplyRequest?
     @State private var appliedFile: String?
     @State private var editStart: EnvDocument?
+    @State private var restartRequest: DeployRequest?
     
     private let drafts = EnvDraftStore.shared
     
@@ -252,6 +260,9 @@ private struct EnvFileViewer: View {
                     performPendingAction()
                 }
             )
+        }
+        .sheet(item: $restartRequest) { request in
+            DeploySheet(request: request, onFinish: {})
         }
     }
     
@@ -350,12 +361,27 @@ private struct EnvFileViewer: View {
         HStack(spacing: 10) {
             Image(systemName: "checkmark.circle.fill")
                 .foregroundStyle(.green)
-            Text("Saved to the server. The previous version is in \(name).bak.")
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Saved to the server. The previous version is in \(name).bak. Restart the app to use the new values.")
+                if case .unavailable(let reason) = restart, !reason.isEmpty {
+                    Text(reason)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
             Spacer()
             Button("OK") {
                 appliedFile = nil
             }
             .pointerStyle(.link)
+            if case .ready(let request) = restart {
+                Button("Restart PM2…") {
+                    restartRequest = request
+                }
+                .buttonStyle(.borderedProminent)
+                .pointerStyle(.link)
+            }
         }
         .font(.callout)
         .padding(.horizontal, 10)
@@ -844,9 +870,9 @@ private struct LocationRow: View {
 
 #Preview {
     EnvironmentView(locations: [
-        EnvLocation(id: "1", serverName: "Primary MIFA", host: "10.11.10.11", path: "/var/www/html/api/maydesk-api", target: nil, availability: .ready),
-        EnvLocation(id: "2", serverName: "Staging", host: "10.11.10.12", path: nil, target: nil, availability: .busy("Scanning…")),
-        EnvLocation(id: "3", serverName: "Backup", host: "10.11.10.13", path: nil, target: nil, availability: .unavailable("Projects path not set"))
+        EnvLocation(id: "1", serverName: "Primary MIFA", host: "10.11.10.11", path: "/var/www/html/api/maydesk-api", target: nil, availability: .ready, restart: .unavailable("")),
+        EnvLocation(id: "2", serverName: "Staging", host: "10.11.10.12", path: nil, target: nil, availability: .busy("Scanning…"), restart: .unavailable("")),
+        EnvLocation(id: "3", serverName: "Backup", host: "10.11.10.13", path: nil, target: nil, availability: .unavailable("Projects path not set"), restart: .unavailable(""))
     ])
     .frame(width: 800, height: 400)
 }

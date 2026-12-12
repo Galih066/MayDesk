@@ -350,7 +350,7 @@ struct RepoDeploymentView: View {
             let key = "\(server.host):\(server.port)|\(server.name)"
             
             func single (_ availability: EnvLocation.Availability) -> [EnvLocation] {
-                [EnvLocation(id: key, serverName: server.name, host: server.host, path: nil, target: nil, availability: availability)]
+                [EnvLocation(id: key, serverName: server.name, host: server.host, path: nil, target: nil, availability: availability, restart: .unavailable(""))]
             }
             
             switch store.status(for: server.persistentModelID) {
@@ -363,13 +363,28 @@ struct RepoDeploymentView: View {
             case .failed(let message): return single(.unavailable(message))
             case .found(let states):
                 return states.map { state in
-                    EnvLocation(
+                    let deployment = repo.deployments.first { $0.server === server && $0.path == state.path }
+                    let processes = resolvedPM2Processes(state.pm2, path: state.path, deployment: deployment)
+                    let restart: EnvLocation.Restart
+                    switch state.pm2 {
+                    case .missing:
+                        restart = .unavailable("PM2 isn't available on this server.")
+                    case .failed:
+                        restart = .unavailable("Couldn't read the PM2 process list. Try rescan.")
+                    case .processes where processes.isEmpty:
+                        restart = .unavailable("Choose the PM2 process for this folder in the Deploy tab first.")
+                    case .processes:
+                        restart = .ready(makeDeployRequest(repo: repo, server: server, state: state, processes: processes, pull: false))
+                    }
+
+                    return EnvLocation(
                         id: "\(key)|\(state.path)",
                         serverName: server.name,
                         host: server.host,
                         path: state.path,
                         target: SSHTarget(server),
-                        availability: .ready
+                        availability: .ready,
+                        restart: restart
                     )
                 }
             }
