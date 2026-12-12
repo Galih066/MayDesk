@@ -22,10 +22,19 @@ private struct BatchRow: Identifiable {
         case ready(EnvBatchResult, hash: String, isTracked: Bool)
     }
     
+    enum ApplyStatus {
+        case pending
+        case running
+        case applied
+        case failed(String)
+        case skipped(String)
+    }
+    
     let target: EnvBatchTarget
     var state: State = .loading
     var isSelected = false
     var hasDraft = false
+    var apply: ApplyStatus?
     
     var id: String { target.id }
     
@@ -41,12 +50,15 @@ private struct BatchRow: Identifiable {
 
 struct EnvBatchSheet: View {
     let targets: [EnvBatchTarget]
+    let onApplied: () -> Void
     
     @Environment(\.dismiss) private var dismiss
     
     private enum Phase {
         case compose
         case preview
+        case applying
+        case done
     }
     
     @State private var phase: Phase = .compose
@@ -55,6 +67,10 @@ struct EnvBatchSheet: View {
     @State private var revealed: Set<EnvBatchOperation.ID> = []
     @State private var rows: [BatchRow] = []
     @State private var previewTask: Task<Void, Never>?
+    @State private var queue: [BatchRow.ID] = []
+    @State private var pausedAt: Int?
+    @State private var stopRequested = false
+    @State private var confirmApply = false
     
     private let drafts = EnvDraftStore.shared
     
@@ -83,28 +99,77 @@ struct EnvBatchSheet: View {
         rows.filter(\.isSelected).count
     }
     
+    private var appliedCount: Int {
+        rows.filter { if case .applied = $0.apply { true } else { false } }.count
+    }
+    
+    private var failedCount: Int {
+        rows.filter { if case .failed = $0.apply { true } else { false } }.count
+    }
+    
+    private var skippedCount: Int {
+        rows.filter { if case .skipped = $0.apply { true } else { false } }.count
+    }
+    
+    private var isRunning: Bool {
+        phase == .applying && pausedAt == nil
+    }
+    
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Batch Edit").font(.title3.weight(.semibold))
-                Text(phase == .compose
-                     ? "Set or remove variables in the same file across \(targets.count) \(targets.count == 1 ? "location" : "locations")."
-                     : "Review what changes in \(fileName.trimmingCharacters(in: .whitespaces)) at each location. Values are never shown here.")
+                Text(subtitle)
                     .foregroundStyle(.secondary)
             }
             
             switch phase {
             case .compose:
                 composeContent
-            case .preview:
+            case .preview, .applying, .done:
                 previewContent
+            }
+            
+            if let pausedAt, queue.indices.contains(pausedAt) {
+                pausedBanner(queue[pausedAt])
             }
             
             footer
         }
         .padding(20)
         .frame(width: 720, height: 520)
+        .interactiveDismissDisabled(phase == .applying)
         .onDisappear { previewTask?.cancel() }
+        .confirmationDialog(
+            "Apply to \(selectedCount) \(selectedCount == 1 ? "location" : "locations")?",
+            isPresented: $confirmApply,
+            titleVisibility: .visible
+        ) {
+            Button("Apply") { startApply() }
+            Button("Cancel", role: .cancel) { }
+        } message: {
+            Text("Locations are updated one at a time. Each file is backed up as \(fileName).bak first.")
+        }
+    }
+    
+    private var subtitle: String {
+        switch phase {
+        case .compose:
+            "Set or remove variables in the same file across \(targets.count) \(targets.count == 1 ? "location" : "locations")."
+        case .preview:
+            "Review what changes in \(fileName) at each location. Values are never shown here."
+        case .applying:
+            "Applying \(fileName) one location at a time…"
+        case .done:
+            summary
+        }
+    }
+    
+    private var summary: String {
+        var parts = ["\(appliedCount) applied"]
+        if skippedCount > 0 { parts.append("\(skippedCount) skipped") }
+        if failedCount > 0 { parts.append("\(failedCount) failed") }
+        return parts.joined(separator: " · ") + ". Restart the apps to use the new values."
     }
     
     private var composeContent: some View {
@@ -236,9 +301,13 @@ struct EnvBatchSheet: View {
                 
                 ForEach($rows) { $row in
                     GridRow(alignment: .firstTextBaseline) {
-                        Toggle("Include", isOn: $row.isSelected)
-                            .labelsHidden()
-                            .disabled(!row.isSelectable)
+                        if phase == .preview {
+                            Toggle("Include", isOn: $row.isSelected)
+                                .labelsHidden()
+                                .disabled(!row.isSelectable)
+                        } else {
+                            applyIcon(row.apply)
+                        }
                         
                         locationCell(row)
                         
@@ -268,6 +337,25 @@ struct EnvBatchSheet: View {
         .frame(maxHeight: .infinity)
     }
     
+    @ViewBuilder
+    private func applyIcon (_ status: BatchRow.ApplyStatus?) -> some View {
+        switch status {
+        case nil:
+            Image(systemName: "minus").foregroundStyle(.tertiary)
+                .help("Not selected")
+        case .pending:
+            Image(systemName: "circle").foregroundStyle(.secondary)
+        case .running:
+            ProgressView().controlSize(.small)
+        case .applied:
+            Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+        case .failed:
+            Image(systemName: "xmark.octagon.fill").foregroundStyle(.red)
+        case .skipped:
+            Image(systemName: "arrow.uturn.right.circle").foregroundStyle(.secondary)
+        }
+    }
+    
     private func locationCell (_ row: BatchRow) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(row.target.serverName).fontWeight(.medium)
@@ -280,9 +368,20 @@ struct EnvBatchSheet: View {
                 if case .ready(_, _, let isTracked) = row.state, isTracked {
                     BatchBadge(text: "Tracked by git", color: .orange)
                 }
-                if row.hasDraft, row.isSelectable {
+                if row.hasDraft, row.isSelectable, phase == .preview {
                     BatchBadge(text: "Your unapplied changes here will be dropped", color: .orange)
                 }
+            }
+            switch row.apply {
+            case .applied:
+                Text("Saved. Backup: \(fileName).bak").font(.caption).foregroundStyle(.green)
+            case .failed(let message):
+                Text(message).font(.caption).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            case .skipped(let reason):
+                Text(reason).font(.caption).foregroundStyle(.secondary)
+            case .pending, .running, nil:
+                EmptyView()
             }
         }
         .frame(minWidth: 200, maxWidth: 280, alignment: .leading)
@@ -298,6 +397,28 @@ struct EnvBatchSheet: View {
         return Text(change.label)
             .font(.callout.weight(change.isChange ? .medium : .regular))
             .foregroundStyle(color)
+    }
+    
+    private func pausedBanner (_ id: BatchRow.ID) -> some View {
+        let name = rows.first { $0.id == id }?.target.serverName ?? "This location"
+        
+        return HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text("\(name) failed. Retry reads the file again before writing.")
+            Spacer()
+            Button("Stop") { stop() }
+                .pointerStyle(.link)
+            Button("Skip & Continue") { skipAndContinue() }
+                .pointerStyle(.link)
+            Button("Retry") { retry() }
+                .buttonStyle(.borderedProminent)
+                .pointerStyle(.link)
+        }
+        .font(.callout)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.orange.opacity(0.12), in: .rect(cornerRadius: 8))
     }
     
     @ViewBuilder
@@ -319,21 +440,35 @@ struct EnvBatchSheet: View {
             
             Spacer()
             
-            Button("Cancel", role: .cancel) { dismiss() }
-                .keyboardShortcut(.cancelAction)
-                .pointerStyle(.link)
-            
             switch phase {
             case .compose:
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .pointerStyle(.link)
                 Button("Preview") { startPreview() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!canPreview)
                     .pointerStyle(.link)
             case .preview:
-                Button("Apply to \(selectedCount) \(selectedCount == 1 ? "Location" : "Locations")…") { }
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                    .pointerStyle(.link)
+                Button("Apply to \(selectedCount) \(selectedCount == 1 ? "Location" : "Locations")…") {
+                    confirmApply = true
+                }
+                .keyboardShortcut(.defaultAction)
+                .disabled(selectedCount == 0 || isLoading)
+                .pointerStyle(.link)
+            case .applying:
+                Button(stopRequested ? "Stopping…" : "Stop After Current") {
+                    stopRequested = true
+                }
+                .disabled(stopRequested || pausedAt != nil)
+                .pointerStyle(.link)
+            case .done:
+                Button("Done") { dismiss() }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(true)
-                    .help("Applying comes in the next step.")
+                    .pointerStyle(.link)
             }
         }
     }
@@ -365,6 +500,123 @@ struct EnvBatchSheet: View {
                     rows[index].isSelected = rows[index].isSelectable
                 }
             }
+        }
+    }
+    
+    private func startApply () {
+        queue = rows.filter(\.isSelected).map(\.id)
+        for index in rows.indices {
+            rows[index].apply = rows[index].isSelected ? .pending : nil
+        }
+        stopRequested = false
+        pausedAt = nil
+        phase = .applying
+        run(from: 0, refresh: false)
+    }
+    
+    private func run (from start: Int, refresh: Bool) {
+        pausedAt = nil
+        
+        Task {
+            var index = start
+            var shouldRefresh = refresh
+            
+            while index < queue.count {
+                if stopRequested {
+                    markRemainingStopped(from: index)
+                    break
+                }
+                
+                let succeeded = await write(queue[index], refresh: shouldRefresh)
+                shouldRefresh = false
+                if !succeeded {
+                    pausedAt = index
+                    return
+                }
+                index += 1
+            }
+            finish()
+        }
+    }
+    
+    private func write (_ id: BatchRow.ID, refresh: Bool) async -> Bool {
+        guard let index = rows.firstIndex(where: { $0.id == id }) else { return true }
+        rows[index].apply = .running
+        let target = rows[index].target
+        let name = fileName
+        
+        if refresh {
+            let state = await Self.preview(target, fileName: name, operations: operations)
+            rows[index].state = state
+            switch state {
+            case .ready(let result, _, _) where !result.hasChanges:
+                rows[index].apply = .skipped("Already up to date.")
+                return true
+            case .ready:
+                break
+            case .failed(let message), .skipped(let message):
+                rows[index].apply = .failed(message)
+                return false
+            case .loading:
+                rows[index].apply = .failed("Couldn't read \(name).")
+                return false
+            }
+        }
+        
+        guard case .ready(let result, let hash, _) = rows[index].state else {
+            rows[index].apply = .failed("Couldn't read \(name).")
+            return false
+        }
+        
+        do {
+            _ = try await SSHService.writeEnvFile(target.target, folder: target.folder, name: name, expectedHash: hash, text: result.text)
+            rows[index].apply = .applied
+            drafts.discard(EnvDraftKey(locationID: target.id, fileName: name))
+            return true
+        } catch EnvError.changedOnServer {
+            rows[index].apply = .failed("\(name) changed on the server after the preview.")
+            return false
+        } catch EnvError.notWritable where !target.target.useSudo {
+            rows[index].apply = .failed("No permission to write \(name). Turn on Use sudo for this server.")
+            return false
+        } catch {
+            rows[index].apply = .failed(error.localizedDescription)
+            return false
+        }
+    }
+    
+    private func retry () {
+        guard let pausedAt else { return }
+        run(from: pausedAt, refresh: true)
+    }
+    
+    private func skipAndContinue () {
+        guard let pausedAt else { return }
+        if let index = rows.firstIndex(where: { $0.id == queue[pausedAt] }), case .failed(let message) = rows[index].apply {
+            rows[index].apply = .skipped("Skipped: \(message)")
+        }
+        run(from: pausedAt + 1, refresh: false)
+    }
+    
+    private func stop () {
+        guard let pausedAt else { return }
+        markRemainingStopped(from: pausedAt + 1)
+        self.pausedAt = nil
+        finish()
+    }
+    
+    private func markRemainingStopped (from start: Int) {
+        for id in queue[min(start, queue.count)...] {
+            if let index = rows.firstIndex(where: { $0.id == id }) {
+                rows[index].apply = .skipped("Stopped before this location.")
+            }
+        }
+    }
+    
+    private func finish () {
+        phase = .done
+        if appliedCount > 0 {
+            onApplied()
         }
     }
     

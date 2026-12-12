@@ -38,6 +38,7 @@ struct EnvironmentView: View {
     @State private var selection: EnvLocation.ID?
     @State private var pendingSelection: EnvLocation.ID?
     @State private var showBatch = false
+    @State private var batchRevision = 0
     
     private let drafts = EnvDraftStore.shared
     
@@ -82,7 +83,7 @@ struct EnvironmentView: View {
             }
         }
         .sheet(isPresented: $showBatch) {
-            EnvBatchSheet(targets: batchTargets)
+            EnvBatchSheet(targets: batchTargets, onApplied: { batchRevision += 1 })
         }
     }
     
@@ -134,7 +135,7 @@ struct EnvironmentView: View {
     private var detail: some View {
         if let location = selectedLocation, let target = location.target, let path = location.path {
             EnvFileViewer(locationID: location.id, serverName: location.serverName, folder: path, target: target, restart: location.restart)
-                .id(location.id)
+                .id("\(location.id)|\(batchRevision)")
         } else {
             ContentUnavailableView(
                 "Choose a location",
