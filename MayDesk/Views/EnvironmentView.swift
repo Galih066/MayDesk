@@ -30,6 +30,9 @@ struct EnvironmentView: View {
     let locations: [EnvLocation]
     
     @State private var selection: EnvLocation.ID?
+    @State private var pendingSelection: EnvLocation.ID?
+    
+    private let drafts = EnvDraftStore.shared
     
     private var selectedLocation: EnvLocation? {
         locations.first { $0.id == selection && $0.isReady }
@@ -43,6 +46,31 @@ struct EnvironmentView: View {
             detail
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
+        .confirmationDialog(
+            discardTitle,
+            isPresented: Binding(get: { pendingSelection != nil }, set: { if !$0 { pendingSelection = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Discard Changes", role: .destructive) {
+                if let selection {
+                    drafts.discardAll(in: [selection])
+                }
+                selection = pendingSelection
+                pendingSelection = nil
+            }
+            Button("Keep Editing", role: .cancel) {
+                pendingSelection = nil
+            }
+        } message: {
+            Text("These changes aren't on the server yet.")
+        }
+    }
+    
+    private var discardTitle: String {
+        guard let selection else { return "Discard changes?" }
+        let count = drafts.drafts(in: [selection]).reduce(0) { $0 + max($1.draft.changeCount, 1) }
+        let server = locations.first { $0.id == selection }?.serverName ?? "this server"
+        return "Discard \(count) \(count == 1 ? "change" : "changes") on \(server)?"
     }
     
     private var locationList: some View {
@@ -50,9 +78,13 @@ struct EnvironmentView: View {
             VStack(alignment: .leading, spacing: 2) {
                 ForEach(locations) { location in
                     Button {
-                        selection = location.id
+                        select(location.id)
                     } label: {
-                        LocationRow(location: location, isSelected: location.id == selection && location.isReady)
+                        LocationRow(
+                            location: location,
+                            isSelected: location.id == selection && location.isReady,
+                            hasDraft: drafts.hasDrafts(in: [location.id])
+                        )
                     }
                     .buttonStyle(.plain)
                     .disabled(!location.isReady)
@@ -74,7 +106,7 @@ struct EnvironmentView: View {
     @ViewBuilder
     private var detail: some View {
         if let location = selectedLocation, let target = location.target, let path = location.path {
-            EnvFileViewer(serverName: location.serverName, folder: path, target: target)
+            EnvFileViewer(locationID: location.id, serverName: location.serverName, folder: path, target: target)
                 .id(location.id)
         } else {
             ContentUnavailableView(
@@ -84,9 +116,19 @@ struct EnvironmentView: View {
             )
         }
     }
+    
+    private func select (_ id: EnvLocation.ID) {
+        guard id != selection else { return }
+        if let selection, drafts.hasDrafts(in: [selection]) {
+            pendingSelection = id
+        } else {
+            selection = id
+        }
+    }
 }
 
 private struct EnvFileViewer: View {
+    let locationID: String
     let serverName: String
     let folder: String
     let target: SSHTarget
@@ -109,31 +151,55 @@ private struct EnvFileViewer: View {
         var id: String { rawValue }
     }
     
+    private enum PendingAction {
+        case switchFile(String?)
+        case reload
+    }
+    
     @State private var phase: Phase = .loading
     @State private var files: [EnvFileInfo] = []
     @State private var selectedName: String?
     @State private var content: EnvFileContent?
+    @State private var original: EnvDocument?
     @State private var document: EnvDocument?
+    @State private var rawText: String?
     @State private var needsListing = true
     @State private var reloadCount = 0
     @State private var mode: Mode = .table
     @State private var showAll = false
     @State private var isEditing = false
+    @State private var restorable: EnvDraft?
+    @State private var droppedDraft = false
+    @State private var pendingAction: PendingAction?
+    
+    private let drafts = EnvDraftStore.shared
     
     private var selectedFile: EnvFileInfo? {
         files.first { $0.name == selectedName }
     }
     
-    private var changeCount: Int {
-        document?.changeCount ?? 0
+    private var draftKey: EnvDraftKey? {
+        content.map { EnvDraftKey(locationID: locationID, fileName: $0.name) }
     }
     
-    private var hasPendingEdits: Bool {
-        isEditing || changeCount > 0
+    private var liveDocument: EnvDocument? {
+        if let rawText, let original {
+            return EnvDocument(parsing: rawText, comparedTo: original)
+        }
+        return document
+    }
+    
+    private var isModified: Bool {
+        guard let content, let liveDocument else { return false }
+        return liveDocument.serialized() != content.text
+    }
+    
+    private var changeCount: Int {
+        liveDocument?.changeCount ?? 0
     }
     
     private var canEdit: Bool {
-        content != nil && document != nil && !(selectedFile?.isTemplate ?? true)
+        content != nil && document != nil && restorable == nil && !(selectedFile?.isTemplate ?? true)
     }
     
     private var isLoading: Bool {
@@ -152,6 +218,22 @@ private struct EnvFileViewer: View {
         .task(id: LoadKey(name: selectedName, reload: reloadCount)) {
             await load()
         }
+        .onChange(of: document) { syncDraft() }
+        .onChange(of: rawText) { syncDraft() }
+        .confirmationDialog(
+            "Discard \(max(changeCount, 1)) \(changeCount == 1 ? "change" : "changes") in \(content?.name ?? "this file")?",
+            isPresented: Binding(get: { pendingAction != nil }, set: { if !$0 { pendingAction = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Discard Changes", role: .destructive) {
+                performPendingAction()
+            }
+            Button("Keep Editing", role: .cancel) {
+                pendingAction = nil
+            }
+        } message: {
+            Text("These changes aren't on the server yet.")
+        }
     }
     
     private var header: some View {
@@ -165,7 +247,7 @@ private struct EnvFileViewer: View {
             }
             
             HStack(spacing: 8) {
-                Picker("File", selection: $selectedName) {
+                Picker("File", selection: fileSelection) {
                     if files.isEmpty {
                         Text("No .env files").tag(String?.none)
                     }
@@ -175,8 +257,7 @@ private struct EnvFileViewer: View {
                 }
                 .labelsHidden()
                 .fixedSize()
-                .disabled(files.isEmpty || isLoading || hasPendingEdits)
-                .help(hasPendingEdits ? "Finish or revert your changes before switching files." : "")
+                .disabled(files.isEmpty || isLoading)
                 .pointerStyle(.link)
                 
                 if let file = selectedFile {
@@ -205,7 +286,7 @@ private struct EnvFileViewer: View {
                         .pointerStyle(.link)
                     }
                     
-                    Picker("View", selection: $mode) {
+                    Picker("View", selection: modeSelection) {
                         ForEach(Mode.allCases) { mode in
                             Text(mode.rawValue).tag(mode)
                         }
@@ -213,42 +294,113 @@ private struct EnvFileViewer: View {
                     .pickerStyle(.segmented)
                     .labelsHidden()
                     .fixedSize()
+                    .disabled(restorable != nil)
                     .pointerStyle(.link)
                 }
                 
                 if canEdit, !isEditing {
                     Button("Edit", systemImage: "pencil") {
-                        isEditing = true
-                        mode = .table
+                        startEditing()
                     }
                     .disabled(isLoading)
                     .pointerStyle(.link)
                 }
                 
                 Button("Reload", systemImage: "arrow.clockwise") {
-                    needsListing = true
-                    reloadCount += 1
+                    request(.reload)
                 }
                 .labelStyle(.iconOnly)
-                .help(hasPendingEdits ? "Finish or revert your changes before reloading." : "Reload from the server")
-                .disabled(isLoading || hasPendingEdits)
+                .help("Reload from the server")
+                .disabled(isLoading)
                 .pointerStyle(.link)
             }
             
-            if isEditing || changeCount > 0 {
+            if let restorable {
+                restoreBanner(restorable)
+            } else if droppedDraft {
+                droppedBanner
+            } else if isEditing || isModified {
                 editBar
             }
         }
     }
     
+    private var fileSelection: Binding<String?> {
+        Binding(
+            get: { selectedName },
+            set: { name in
+                guard name != selectedName else { return }
+                if isModified {
+                    pendingAction = .switchFile(name)
+                } else {
+                    discardCurrentDraft()
+                    selectedName = name
+                }
+            }
+        )
+    }
+    
+    private var modeSelection: Binding<Mode> {
+        Binding(get: { mode }, set: { switchMode(to: $0) })
+    }
+    
+    private func restoreBanner (_ draft: EnvDraft) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: "clock.arrow.circlepath")
+                .foregroundStyle(.orange)
+            Text("You have changes to this file from earlier that aren't on the server yet\(draft.changeCount > 0 ? " (\(draft.changeCount) \(draft.changeCount == 1 ? "change" : "changes"))" : "").")
+            Spacer()
+            Button("Discard") {
+                discardCurrentDraft()
+                self.restorable = nil
+            }
+            .pointerStyle(.link)
+            Button("Continue Editing") {
+                restore(draft)
+            }
+            .buttonStyle(.borderedProminent)
+            .pointerStyle(.link)
+        }
+        .font(.callout)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.orange.opacity(0.12), in: .rect(cornerRadius: 8))
+    }
+    
+    private var droppedBanner: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+            Text("Your earlier changes to this file were dropped because the file changed on the server.")
+            Spacer()
+            Button("OK") {
+                droppedDraft = false
+            }
+            .pointerStyle(.link)
+        }
+        .font(.callout)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(.orange.opacity(0.12), in: .rect(cornerRadius: 8))
+    }
+    
     private var editBar: some View {
-        let issues = document?.validationErrors.count ?? 0
-        
+        let issues = liveDocument?.validationErrors.count ?? 0
+        let changes: String
+        if changeCount > 0 {
+            changes = "\(changeCount) \(changeCount == 1 ? "change" : "changes")"
+        } else if isModified {
+            changes = "Comments or formatting changed"
+        } else {
+            changes = "No changes yet"
+        }
+        let summary = isEditing || !isModified ? changes : "\(changes) saved · not on the server yet"
+
         return HStack(spacing: 10) {
-            Image(systemName: "pencil.circle.fill")
+            Image(systemName: isEditing ? "pencil.circle.fill" : "tray.full.fill")
                 .foregroundStyle(.tint)
-            Text(changeCount == 0 ? "No changes yet" : "\(changeCount) \(changeCount == 1 ? "change" : "changes") · not saved")
-                .foregroundStyle(changeCount == 0 ? .secondary : .primary)
+            Text(summary)
+                .foregroundStyle(isModified ? .primary : .secondary)
             if issues > 0 {
                 Text("\(issues) \(issues == 1 ? "issue" : "issues") to fix")
                     .foregroundStyle(.red)
@@ -259,19 +411,20 @@ private struct EnvFileViewer: View {
             Button("Revert") {
                 revert()
             }
-            .disabled(changeCount == 0)
+            .disabled(!isModified)
             .pointerStyle(.link)
             
             if isEditing {
-                Button("Done") {
+                Button("Save") {
+                    applyRaw()
                     isEditing = false
                 }
+                .help("Keep these changes in MayDesk. They aren't sent to the server yet.")
                 .buttonStyle(.borderedProminent)
                 .pointerStyle(.link)
             } else {
                 Button("Edit") {
-                    isEditing = true
-                    mode = .table
+                    startEditing()
                 }
                 .pointerStyle(.link)
             }
@@ -280,11 +433,6 @@ private struct EnvFileViewer: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 6)
         .background(.tint.opacity(0.08), in: .rect(cornerRadius: 8))
-    }
-    
-    private func revert () {
-        guard let content else { return }
-        document = EnvDocument(parsing: content.text)
     }
     
     @ViewBuilder
@@ -307,26 +455,13 @@ private struct EnvFileViewer: View {
         case .loading, .loaded:
             if let content {
                 Group {
-                    if mode == .table, let binding = Binding($document) {
-                        EnvTableView(document: binding, showAll: showAll, isEditing: isEditing)
+                    if mode == .table, document != nil {
+                        EnvTableView(document: documentBinding, showAll: showAll, isEditing: isEditing)
                             .id("\(content.name)|\(content.hash)")
+                    } else if isEditing, rawText != nil {
+                        rawEditor(rawTextBinding)
                     } else {
-                        let text = document?.serialized() ?? content.text
-                        VStack(alignment: .leading, spacing: 0) {
-                            if changeCount > 0 {
-                                Text("Preview of the file with your changes. Not saved yet.")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .padding([.horizontal, .top])
-                            }
-                            ScrollView {
-                                Text(text.isEmpty ? " " : text)
-                                    .font(.callout.monospaced())
-                                    .textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding()
-                            }
-                        }
+                        rawPreview(document?.serialized() ?? content.text)
                     }
                 }
                 .opacity(isLoading ? 0.5 : 1)
@@ -337,6 +472,136 @@ private struct EnvFileViewer: View {
                     description: Text("This folder has no .env files yet.")
                 )
             }
+        }
+    }
+    
+    private var documentBinding: Binding<EnvDocument> {
+        Binding(
+            get: { document ?? EnvDocument(parsing: "") },
+            set: { newValue in
+                if document != nil {
+                    document = newValue
+                }
+            }
+        )
+    }
+
+    private var rawTextBinding: Binding<String> {
+        Binding(
+            get: { rawText ?? "" },
+            set: { newValue in
+                if rawText != nil {
+                    rawText = newValue
+                }
+            }
+        )
+    }
+
+    private func rawEditor (_ text: Binding<String>) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Label("Values are visible in Raw mode.", systemImage: "eye")
+                .font(.caption)
+                .foregroundStyle(.orange)
+                .padding([.horizontal, .top])
+                .padding(.bottom, 6)
+            PlainTextEditor(text: text)
+        }
+    }
+    
+    private func rawPreview (_ text: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            if isModified {
+                Text("Preview of the file with your changes. Not saved yet.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding([.horizontal, .top])
+            }
+            ScrollView {
+                Text(text.isEmpty ? " " : text)
+                    .font(.callout.monospaced())
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+            }
+        }
+    }
+    
+    private func startEditing () {
+        isEditing = true
+        if mode == .raw {
+            rawText = document?.serialized() ?? content?.text
+        }
+    }
+    
+    private func switchMode (to newMode: Mode) {
+        guard newMode != mode else { return }
+        if newMode == .raw, isEditing {
+            rawText = document?.serialized() ?? content?.text
+        } else if newMode == .table {
+            applyRaw()
+        }
+        mode = newMode
+    }
+    
+    private func applyRaw () {
+        guard let rawText, let original else { return }
+        document = EnvDocument(parsing: rawText, comparedTo: original)
+        self.rawText = nil
+    }
+    
+    private func revert () {
+        guard let content, let original else { return }
+        document = original
+        rawText = isEditing && mode == .raw ? content.text : nil
+    }
+    
+    private func restore (_ draft: EnvDraft) {
+        restorable = nil
+        document = draft.document
+        rawText = draft.rawText
+        mode = draft.rawText == nil ? .table : .raw
+        isEditing = true
+        syncDraft()
+    }
+    
+    private func syncDraft () {
+        guard restorable == nil, let key = draftKey, let content else { return }
+        guard isModified, let document else {
+            drafts.discard(key)
+            return
+        }
+        drafts.save(
+            EnvDraft(baseHash: content.hash, document: document, rawText: rawText, changeCount: changeCount),
+            for: key
+        )
+    }
+    
+    private func discardCurrentDraft () {
+        if let key = draftKey {
+            drafts.discard(key)
+        }
+    }
+    
+    private func request (_ action: PendingAction) {
+        if isModified {
+            pendingAction = action
+        } else {
+            pendingAction = action
+            performPendingAction()
+        }
+    }
+    
+    private func performPendingAction () {
+        guard let action = pendingAction else { return }
+        pendingAction = nil
+        discardCurrentDraft()
+        
+        switch action {
+        case .switchFile(let name):
+            selectedName = name
+        case .reload:
+            needsListing = true
+            reloadCount += 1
         }
     }
     
@@ -384,8 +649,22 @@ private struct EnvFileViewer: View {
             showAll = false
         }
         isEditing = false
+        rawText = nil
+        droppedDraft = false
+        restorable = nil
+        
+        if let newContent, let draft = drafts.draft(for: EnvDraftKey(locationID: locationID, fileName: newContent.name)) {
+            if draft.baseHash == newContent.hash {
+                restorable = draft
+            } else {
+                drafts.discard(EnvDraftKey(locationID: locationID, fileName: newContent.name))
+                droppedDraft = true
+            }
+        }
+        
         content = newContent
-        document = newContent.map { EnvDocument(parsing: $0.text) }
+        original = newContent.map { EnvDocument(parsing: $0.text) }
+        document = original
     }
     
     private func message (for error: Error) -> String {
@@ -413,6 +692,7 @@ private struct EnvBadge: View {
 private struct LocationRow: View {
     let location: EnvLocation
     let isSelected: Bool
+    let hasDraft: Bool
     
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -428,6 +708,12 @@ private struct LocationRow: View {
                     .truncationMode(.middle)
             }
             Spacer(minLength: 0)
+            if hasDraft {
+                Circle()
+                    .fill(.orange)
+                    .frame(width: 8, height: 8)
+                    .help("Changes not on the server yet")
+            }
         }
         .padding(.horizontal, 8)
         .padding(.vertical, 6)

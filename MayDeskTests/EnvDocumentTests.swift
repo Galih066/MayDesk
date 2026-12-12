@@ -130,6 +130,37 @@ struct EnvDocumentTests {
         #expect(document.changeCount == 0)
     }
     
+    @Test func rawEditComparesWithOriginalByKey () throws {
+        let original = EnvDocument(parsing: "A=1\nB=2\nC=3\n")
+        let edited = EnvDocument(parsing: "A=1\nB=changed\nD=4\n", comparedTo: original)
+        
+        #expect(entry("A", in: edited)?.isChanged == false)
+        #expect(entry("B", in: edited)?.isEdited == true)
+        #expect(entry("D", in: edited)?.isNew == true)
+        #expect(entry("C", in: edited)?.isDeleted == true)
+        #expect(edited.changeCount == 3)
+        #expect(edited.serialized() == "A=1\nB=changed\nD=4\n")
+    }
+    
+    @Test func rawEditKeepsHandWrittenFormatting () throws {
+        let original = EnvDocument(parsing: "A=1\n")
+        let edited = EnvDocument(parsing: "A='two words'   # note\n", comparedTo: original)
+        
+        #expect(edited.serialized() == "A='two words'   # note\n")
+        #expect(entry("A", in: edited)?.isEdited == true)
+    }
+    
+    @Test func undoingRemovalFromRawRestoresOriginalLine () throws {
+        let original = EnvDocument(parsing: "A=1\nB=\"x y\"\n")
+        var edited = EnvDocument(parsing: "A=1\n", comparedTo: original)
+        let b = try #require(entry("B", in: edited))
+        
+        edited.setDeleted(b.id, false)
+        
+        #expect(edited.serialized() == "A=1\nB=\"x y\"\n")
+        #expect(edited.changeCount == 0)
+    }
+    
     @Test func validatesEditedKeys () throws {
         var document = EnvDocument(parsing: "A=1\n")
         let empty = document.append()

@@ -150,9 +150,39 @@ struct RepoDeploymentView: View {
     @State private var selection: Server.ID?
     @State private var showMultiDeploy = false
     @State private var section: RepoSection = .deploy
+    @State private var pendingLeave: LeaveAction?
+    @Environment(\.dismiss) private var dismiss
+    
+    private let envDrafts = EnvDraftStore.shared
+    
+    private enum LeaveAction {
+        case section(RepoSection)
+        case back
+    }
     
     private var selectedServer: Server? {
         servers.first { $0.id == selection }
+    }
+    
+    private var envLocationIDs: Set<String> {
+        Set(envLocations.map(\.id))
+    }
+    
+    private var hasEnvDrafts: Bool {
+        envDrafts.hasDrafts(in: envLocationIDs)
+    }
+    
+    private var sectionSelection: Binding<RepoSection> {
+        Binding(
+            get: { section },
+            set: { newSection in
+                if section == .environment, newSection != .environment, hasEnvDrafts {
+                    pendingLeave = .section(newSection)
+                } else {
+                    section = newSection
+                }
+            }
+        )
     }
     
     var body: some View {
@@ -163,9 +193,33 @@ struct RepoDeploymentView: View {
             }
         }
         .navigationTitle(repo.name)
+        .navigationBarBackButtonHidden(hasEnvDrafts)
+        .confirmationDialog(
+            "Discard .env changes?",
+            isPresented: Binding(get: { pendingLeave != nil }, set: { if !$0 { pendingLeave = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("Discard Changes", role: .destructive) {
+                leave()
+            }
+            Button("Keep Editing", role: .cancel) {
+                pendingLeave = nil
+            }
+        } message: {
+            Text("You have .env changes on this repository that aren't on the server yet.")
+        }
         .toolbar {
+            if hasEnvDrafts {
+                ToolbarItem(placement: .navigation) {
+                    Button("Back", systemImage: "chevron.left") {
+                        pendingLeave = .back
+                    }
+                    .help("Back")
+                    .pointingHandCursor()
+                }
+            }
             ToolbarItem(placement: .principal) {
-                Picker("Section", selection: $section) {
+                Picker("Section", selection: sectionSelection) {
                     ForEach(RepoSection.allCases) { section in
                         Text(section.rawValue).tag(section)
                     }
@@ -204,6 +258,19 @@ struct RepoDeploymentView: View {
             for await _ in NotificationCenter.default.notifications(named: .gitHubTokenDidChange) {
                 refreshGitHubStatus()
             }
+        }
+    }
+    
+    private func leave () {
+        guard let action = pendingLeave else { return }
+        pendingLeave = nil
+        envDrafts.discardAll(in: envLocationIDs)
+        
+        switch action {
+        case .section(let newSection):
+            section = newSection
+        case .back:
+            dismiss()
         }
     }
     

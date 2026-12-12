@@ -24,6 +24,8 @@ nonisolated struct EnvEntry: Sendable, Equatable, Identifiable {
     var raw: String
     var parsedKey: String? = nil
     var parsedValue: String? = nil
+    var rawKey: String? = nil
+    var rawValue: String? = nil
     var isDeleted = false
     
     var isMultiline: Bool {
@@ -43,7 +45,7 @@ nonisolated struct EnvEntry: Sendable, Equatable, Identifiable {
     }
     
     var output: String {
-        isNew || isEdited ? rendered : raw
+        rawKey != nil && key == rawKey && value == rawValue ? raw : rendered
     }
     
     var rendered: String {
@@ -205,6 +207,33 @@ nonisolated struct EnvDocument: Sendable, Equatable {
         lines = Self.parse(rawLines)
     }
     
+    init (parsing text: String, comparedTo original: EnvDocument) {
+        self.init(parsing: text)
+        
+        var unmatched = original.entries.filter { !$0.isDeleted && !$0.isNew }
+        
+        for index in lines.indices {
+            guard case .entry(var entry) = lines[index] else { continue }
+            
+            if let match = unmatched.firstIndex(where: { $0.parsedKey == entry.key }) {
+                entry.parsedKey = unmatched[match].parsedKey
+                entry.parsedValue = unmatched[match].parsedValue
+                unmatched.remove(at: match)
+            } else {
+                entry.parsedKey = nil
+                entry.parsedValue = nil
+            }
+            lines[index] = .entry(entry)
+        }
+        
+        for var removed in unmatched {
+            removed.key = removed.parsedKey ?? removed.key
+            removed.value = removed.parsedValue ?? removed.value
+            removed.isDeleted = true
+            lines.append(.entry(removed))
+        }
+    }
+    
     func serialized () -> String {
         var text = lines.compactMap { line -> String? in
             switch line {
@@ -260,7 +289,9 @@ nonisolated struct EnvDocument: Sendable, Equatable {
                         comment: comment(in: after),
                         raw: rawLines[index...last].joined(separator: "\n"),
                         parsedKey: key,
-                        parsedValue: value
+                        parsedValue: value,
+                        rawKey: key,
+                        rawValue: value
                     )))
                     index = last + 1
                     continue
@@ -276,7 +307,9 @@ nonisolated struct EnvDocument: Sendable, Equatable {
                 comment: comment,
                 raw: line,
                 parsedKey: key,
-                parsedValue: value
+                parsedValue: value,
+                rawKey: key,
+                rawValue: value
             )))
             index += 1
         }
