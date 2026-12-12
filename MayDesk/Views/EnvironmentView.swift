@@ -90,7 +90,24 @@ struct EnvironmentView: View {
     private var batchTargets: [EnvBatchTarget] {
         locations.compactMap { location in
             guard location.isReady, let target = location.target, let path = location.path else { return nil }
-            return EnvBatchTarget(id: location.id, serverName: location.serverName, folder: path, target: target)
+            let restartPlan: DeployPlan?
+            let restartBlock: String?
+            switch location.restart {
+            case .ready(let request):
+                restartPlan = request.plan
+                restartBlock = nil
+            case .unavailable(let reason):
+                restartPlan = nil
+                restartBlock = reason.isEmpty ? "PM2 isn't available for this folder." : reason
+            }
+            return EnvBatchTarget(
+                id: location.id,
+                serverName: location.serverName,
+                folder: path,
+                target: target,
+                restartPlan: restartPlan,
+                restartBlock: restartBlock
+            )
         }
     }
     

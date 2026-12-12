@@ -12,6 +12,8 @@ struct EnvBatchTarget: Identifiable, Sendable {
     let serverName: String
     let folder: String
     let target: SSHTarget
+    let restartPlan: DeployPlan?
+    let restartBlock: String?
 }
 
 private struct BatchRow: Identifiable {
@@ -30,13 +32,31 @@ private struct BatchRow: Identifiable {
         case skipped(String)
     }
     
+    enum RestartStatus {
+        case running
+        case restarted
+        case failed(String)
+        case unavailable(String)
+    }
+    
     let target: EnvBatchTarget
     var state: State = .loading
     var isSelected = false
     var hasDraft = false
     var apply: ApplyStatus?
+    var restart: RestartStatus?
     
     var id: String { target.id }
+    
+    var isApplied: Bool {
+        if case .applied = apply { return true }
+        return false
+    }
+    
+    var restartFailed: Bool {
+        if case .failed = restart { return true }
+        return false
+    }
     
     var result: EnvBatchResult? {
         if case .ready(let result, _, _) = state { return result }
@@ -71,6 +91,8 @@ struct EnvBatchSheet: View {
     @State private var pausedAt: Int?
     @State private var stopRequested = false
     @State private var confirmApply = false
+    @State private var restartAfter = false
+    @State private var restartLogs: [BatchRow.ID: String] = [:]
     
     private let drafts = EnvDraftStore.shared
     
@@ -148,7 +170,7 @@ struct EnvBatchSheet: View {
             Button("Apply") { startApply() }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("Locations are updated one at a time. Each file is backed up as \(fileName).bak first.")
+            Text("Locations are updated one at a time. Each file is backed up as \(fileName).bak first.\(restartAfter ? " PM2 is restarted after each save where possible." : "")")
         }
     }
     
@@ -169,7 +191,15 @@ struct EnvBatchSheet: View {
         var parts = ["\(appliedCount) applied"]
         if skippedCount > 0 { parts.append("\(skippedCount) skipped") }
         if failedCount > 0 { parts.append("\(failedCount) failed") }
-        return parts.joined(separator: " · ") + ". Restart the apps to use the new values."
+        guard restartAfter else {
+            return parts.joined(separator: " · ") + ". Restart the apps to use the new values."
+        }
+        let restarted = rows.filter { if case .restarted = $0.restart { true } else { false } }.count
+        let restartFailed = rows.filter(\.restartFailed).count
+        parts.append("\(restarted) restarted")
+        if restartFailed > 0 { parts.append("\(restartFailed) restart failed") }
+        let notRestarted = appliedCount - restarted
+        return parts.joined(separator: " · ") + (notRestarted > 0 ? ". Apps that weren't restarted still use the old values." : ".")
     }
     
     private var composeContent: some View {
@@ -383,8 +413,32 @@ struct EnvBatchSheet: View {
             case .pending, .running, nil:
                 EmptyView()
             }
+            restartText(row)
         }
         .frame(minWidth: 200, maxWidth: 280, alignment: .leading)
+    }
+    
+    @ViewBuilder
+    private func restartText (_ row: BatchRow) -> some View {
+        switch row.restart {
+        case .running:
+            Text("Restarting PM2…").font(.caption).foregroundStyle(.secondary)
+        case .restarted:
+            Text("PM2 restarted · online").font(.caption).foregroundStyle(.green)
+        case .failed(let message):
+            Text("PM2 restart failed: \(message)").font(.caption).foregroundStyle(.red)
+                .fixedSize(horizontal: false, vertical: true)
+        case .unavailable(let reason):
+            Text("Not restarted: \(reason)").font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        case nil:
+            if phase == .preview, restartAfter, row.isSelectable, row.target.restartPlan == nil {
+                Text("Won't restart: \(row.target.restartBlock ?? "PM2 isn't available.")")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
     }
     
     private func changeLabel (_ change: EnvKeyChange) -> some View {
@@ -400,12 +454,16 @@ struct EnvBatchSheet: View {
     }
     
     private func pausedBanner (_ id: BatchRow.ID) -> some View {
-        let name = rows.first { $0.id == id }?.target.serverName ?? "This location"
+        let row = rows.first { $0.id == id }
+        let name = row?.target.serverName ?? "This location"
+        let message = row?.restartFailed == true
+            ? "\(name): PM2 restart failed. The file is already saved. Retry restarts it again."
+            : "\(name) failed. Retry reads the file again before writing."
         
         return HStack(spacing: 10) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .foregroundStyle(.orange)
-            Text("\(name) failed. Retry reads the file again before writing.")
+            Text(message)
             Spacer()
             Button("Stop") { stop() }
                 .pointerStyle(.link)
@@ -436,6 +494,11 @@ struct EnvBatchSheet: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
+                
+                Toggle("Restart PM2 after saving", isOn: $restartAfter)
+                    .toggleStyle(.checkbox)
+                    .padding(.leading, 8)
+                    .pointerStyle(.link)
             }
             
             Spacer()
@@ -507,7 +570,9 @@ struct EnvBatchSheet: View {
         queue = rows.filter(\.isSelected).map(\.id)
         for index in rows.indices {
             rows[index].apply = rows[index].isSelected ? .pending : nil
+            rows[index].restart = nil
         }
+        restartLogs = [:]
         stopRequested = false
         pausedAt = nil
         phase = .applying
@@ -527,7 +592,7 @@ struct EnvBatchSheet: View {
                     break
                 }
                 
-                let succeeded = await write(queue[index], refresh: shouldRefresh)
+                let succeeded = await process(queue[index], refresh: shouldRefresh)
                 shouldRefresh = false
                 if !succeeded {
                     pausedAt = index
@@ -537,6 +602,51 @@ struct EnvBatchSheet: View {
             }
             finish()
         }
+    }
+    
+    private func process (_ id: BatchRow.ID, refresh: Bool) async -> Bool {
+        if rows.first(where: { $0.id == id })?.isApplied != true {
+            guard await write(id, refresh: refresh) else { return false }
+        }
+        guard restartAfter, rows.first(where: { $0.id == id })?.isApplied == true else { return true }
+        return await restart(id)
+    }
+    
+    private func restart (_ id: BatchRow.ID) async -> Bool {
+        guard let index = rows.firstIndex(where: { $0.id == id }) else { return true }
+        let target = rows[index].target
+        guard let plan = target.restartPlan else {
+            rows[index].restart = .unavailable(target.restartBlock ?? "PM2 isn't available for this folder.")
+            return true
+        }
+        
+        rows[index].restart = .running
+        restartLogs[id] = ""
+        
+        let result: BatchRow.RestartStatus
+        do {
+            let succeeded = try await SSHService.deploy(target.target, plan: plan) { event in
+                if case .output(let text) = event {
+                    restartLogs[id, default: ""] += text
+                }
+            }
+            result = succeeded ? .restarted : .failed(lastLines(of: restartLogs[id] ?? "") ?? "PM2 didn't report the process as online.")
+        } catch {
+            result = .failed(error.localizedDescription)
+        }
+        
+        guard let index = rows.firstIndex(where: { $0.id == id }) else { return true }
+        rows[index].restart = result
+        if case .failed = result { return false }
+        return true
+    }
+    
+    private func lastLines (of log: String) -> String? {
+        let lines = log.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+        guard !lines.isEmpty else { return nil }
+        return lines.suffix(2).joined(separator: " · ")
     }
     
     private func write (_ id: BatchRow.ID, refresh: Bool) async -> Bool {

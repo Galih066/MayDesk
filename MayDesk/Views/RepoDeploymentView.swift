@@ -368,7 +368,9 @@ struct RepoDeploymentView: View {
                     let restart: EnvLocation.Restart
                     switch state.pm2 {
                     case .missing:
-                        restart = .unavailable("PM2 isn't available on this server.")
+                        restart = .unavailable(server.useSudo
+                            ? "pm2 command not found for root on this server."
+                            : "pm2 command not found for \(server.username). If PM2 runs as root, turn on Use sudo for this server.")
                     case .failed:
                         restart = .unavailable("Couldn't read the PM2 process list. Try rescan.")
                     case .processes where processes.isEmpty:
