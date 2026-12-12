@@ -173,6 +173,7 @@ private struct EnvFileViewer: View {
     @State private var pendingAction: PendingAction?
     @State private var applyRequest: EnvApplyRequest?
     @State private var appliedFile: String?
+    @State private var editStart: EnvDocument?
     
     private let drafts = EnvDraftStore.shared
     
@@ -194,6 +195,12 @@ private struct EnvFileViewer: View {
     private var isModified: Bool {
         guard let content, let liveDocument else { return false }
         return liveDocument.serialized() != content.text
+    }
+    
+    private var hasEditChanges: Bool {
+        guard let liveDocument else { return false }
+        guard let editStart else { return isModified }
+        return liveDocument.serialized() != editStart.serialized()
     }
     
     private var changeCount: Int {
@@ -446,12 +453,20 @@ private struct EnvFileViewer: View {
             .pointerStyle(.link)
             
             if isEditing {
+                Button("Cancel") {
+                    cancelEditing()
+                }
+                .help("Stop editing and undo the changes made since you clicked Edit.")
+                .pointerStyle(.link)
+                
                 Button("Save") {
                     applyRaw()
                     isEditing = false
+                    editStart = nil
                 }
                 .help("Keep these changes in MayDesk. They aren't sent to the server yet.")
                 .buttonStyle(.borderedProminent)
+                .disabled(!hasEditChanges)
                 .pointerStyle(.link)
             } else {
                 Button("Edit") {
@@ -568,10 +583,20 @@ private struct EnvFileViewer: View {
     }
     
     private func startEditing () {
+        editStart = document
         isEditing = true
         if mode == .raw {
             rawText = document?.serialized() ?? content?.text
         }
+    }
+    
+    private func cancelEditing () {
+        if let editStart {
+            document = editStart
+        }
+        rawText = nil
+        editStart = nil
+        isEditing = false
     }
     
     private func switchMode (to newMode: Mode) {
@@ -601,6 +626,7 @@ private struct EnvFileViewer: View {
         document = draft.document
         rawText = draft.rawText
         mode = draft.rawText == nil ? .table : .raw
+        editStart = liveDocument
         isEditing = true
         syncDraft()
     }
@@ -717,6 +743,7 @@ private struct EnvFileViewer: View {
         droppedDraft = false
         restorable = nil
         appliedFile = nil
+        editStart = nil
         
         if let newContent, let draft = drafts.draft(for: EnvDraftKey(locationID: locationID, fileName: newContent.name)) {
             if draft.baseHash == newContent.hash {
