@@ -330,13 +330,32 @@ nonisolated enum SSHService {
     private static let pm2Missing = "__MAYDESK_PM2_MISSING__"
     
     private static let nodePathSetup = """
-    if ! command -v node >/dev/null 2>&1 || ! command -v pm2 >/dev/null 2>&1; then
-      export NVM_DIR="${NVM_DIR:-$HOME/.nvm}"
-      [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh" >/dev/null 2>&1
+    md_homes="$HOME"
+    md_pw=$(getent passwd "$(id -un)" 2>/dev/null | cut -d: -f6)
+    [ -n "$md_pw" ] && md_homes="$md_homes $md_pw"
+    [ "$(id -u)" = 0 ] && md_homes="$md_homes /root"
+    if ! command -v pm2 >/dev/null 2>&1 || ! command -v node >/dev/null 2>&1; then
+      for md_h in $md_homes; do
+        if [ -s "$md_h/.nvm/nvm.sh" ]; then NVM_DIR="$md_h/.nvm"; export NVM_DIR; . "$NVM_DIR/nvm.sh" >/dev/null 2>&1; fi
+        command -v pm2 >/dev/null 2>&1 && break
+        md_d=$(ls -d "$md_h"/.nvm/versions/node/*/bin 2>/dev/null | sort -V | tail -n 1)
+        md_found=no
+        for md_c in "$md_d" "$md_h/.npm-global/bin" "$md_h/.volta/bin"; do
+          if [ -n "$md_c" ] && [ -x "$md_c/pm2" ]; then PATH="$md_c:$PATH"; export PATH; md_found=yes; break; fi
+        done
+        [ "$md_found" = yes ] && break
+      done
     fi
     if ! command -v pm2 >/dev/null 2>&1; then
-      for d in "$(ls -d "$HOME"/.nvm/versions/node/*/bin 2>/dev/null | sort -V | tail -n 1)" "$HOME/.npm-global/bin" "$HOME/.volta/bin" /usr/local/bin; do
-        if [ -n "$d" ] && [ -x "$d/pm2" ]; then PATH="$d:$PATH"; export PATH; break; fi
+      for md_c in /usr/local/bin /usr/local/nvm/versions/node/*/bin /opt/nvm/versions/node/*/bin; do
+        if [ -x "$md_c/pm2" ]; then PATH="$md_c:$PATH"; export PATH; break; fi
+      done
+    fi
+    if [ -z "$PM2_HOME" ]; then
+      md_pm2_homes="$md_pw"
+      [ "$(id -u)" = 0 ] && md_pm2_homes="$md_pm2_homes /root"
+      for md_h in $md_pm2_homes "$HOME"; do
+        if [ -n "$md_h" ] && [ -d "$md_h/.pm2" ]; then PM2_HOME="$md_h/.pm2"; export PM2_HOME; break; fi
       done
     fi
     """
