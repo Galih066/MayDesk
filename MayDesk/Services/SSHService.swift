@@ -14,9 +14,11 @@ enum SSHError: LocalizedError {
     case sudoWrongPassword
     case notSudoer
     case sudoFailed(String)
+    case connectTimeout(String)
     
     var errorDescription: String? {
         switch self {
+            case .connectTimeout(let host): return "Couldn't connect to \(host) within 30 seconds. Check that the server is online and reachable from this Mac."
             case .missingPassword: return "Password not saved on Keychain"
             case .sudoWrongPassword: return "sudo rejected the password"
             case .notSudoer: return "This user is not allowed to use sudo"
@@ -55,15 +57,57 @@ nonisolated enum SSHService {
         try await connect(to: target, password: password(for: target))
     }
     
+    static let connectTimeout: Duration = .seconds(30)
+    
     @concurrent
     static func connect (to target: SSHTarget, password: String) async throws -> SSHClient {
-        try await SSHClient.connect(
-            host: target.host,
-            port: target.port,
-            authenticationMethod: .passwordBased(username: target.username, password: password),
-            hostKeyValidator: .acceptAnything(),
-            reconnect: .never
-        )
+        let clock = ContinuousClock()
+        let deadline = clock.now + connectTimeout
+        
+        while true {
+            let remaining = deadline - clock.now
+            guard remaining > .seconds(1) else { throw SSHError.connectTimeout(target.host) }
+            
+            do {
+                return try await attemptConnect(to: target, password: password, within: remaining)
+            } catch let error as ChannelError {
+                guard case .connectTimeout = error else { throw error }
+                if deadline - clock.now < .seconds(3) {
+                    throw SSHError.connectTimeout(target.host)
+                }
+            }
+        }
+    }
+    
+    private static func attemptConnect (to target: SSHTarget, password: String, within limit: Duration) async throws -> SSHClient {
+        let gate = ConnectGate()
+        
+        return try await withCheckedThrowingContinuation { continuation in
+            gate.install(continuation)
+            
+            Task {
+                do {
+                    let client = try await SSHClient.connect(
+                        host: target.host,
+                        port: target.port,
+                        authenticationMethod: .passwordBased(username: target.username, password: password),
+                        hostKeyValidator: .acceptAnything(),
+                        reconnect: .never,
+                        connectTimeout: .seconds(max(1, limit.components.seconds))
+                    )
+                    if !gate.resume(with: .success(client)) {
+                        try? await client.close()
+                    }
+                } catch {
+                    gate.resume(with: .failure(error))
+                }
+            }
+            
+            Task {
+                try? await Task.sleep(for: limit)
+                gate.resume(with: .failure(SSHError.connectTimeout(target.host)))
+            }
+        }
     }
     
     @MainActor
@@ -687,4 +731,25 @@ nonisolated enum Inspection: Sendable {
     case missingDirectory
     case notFound
     case found([GitState], discovered: Bool, pm2: PM2Snapshot)
+}
+
+nonisolated private final class ConnectGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<SSHClient, Error>?
+    
+    func install (_ continuation: CheckedContinuation<SSHClient, Error>) {
+        lock.withLock { self.continuation = continuation }
+    }
+    
+    @discardableResult
+    func resume (with result: Result<SSHClient, Error>) -> Bool {
+        let pending = lock.withLock {
+            let pending = continuation
+            continuation = nil
+            return pending
+        }
+        guard let pending else { return false }
+        pending.resume(with: result)
+        return true
+    }
 }
