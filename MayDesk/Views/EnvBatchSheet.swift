@@ -718,8 +718,10 @@ struct EnvBatchSheet: View {
     
     private func run (from start: Int, refresh: Bool) {
         pausedAt = nil
+        let activity = ActivityTracker.shared.begin("Batch edit of \(fileName)")
         
         Task {
+            defer { ActivityTracker.shared.end(activity) }
             var index = start
             var shouldRefresh = refresh
             

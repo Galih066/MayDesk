@@ -211,8 +211,10 @@ struct DeploySheet: View {
         phase = .running
         let target = request.target
         let plan = request.plan
+        let activity = ActivityTracker.shared.begin(request.title)
         
         Task {
+            defer { ActivityTracker.shared.end(activity) }
             do {
                 let succeeded = try await SSHService.deploy(target, plan: plan) { event in
                     handle(event)

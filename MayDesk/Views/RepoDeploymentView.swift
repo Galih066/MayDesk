@@ -85,6 +85,7 @@ private enum DiscoveryStatus {
 @Observable
 private final class DiscoveryStore {
     var statuses: [PersistentIdentifier: DiscoveryStatus] = [:]
+    var checkedAt: [PersistentIdentifier: Date] = [:]
     @ObservationIgnored var tasks: [PersistentIdentifier: Task<Void, Never>] = [:]
     
     func status (for id: PersistentIdentifier) -> DiscoveryStatus {
@@ -241,9 +242,18 @@ struct RepoDeploymentView: View {
                         .disabled(store.isAnyBusy || deployCandidates.isEmpty)
                         .pointingHandCursor()
                 }
+                if let lastChecked, !store.isAnyBusy {
+                    TimelineView(.periodic(from: .now, by: 30)) { _ in
+                        Text("Checked \(lastChecked.formatted(.relative(presentation: .named)))")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    }
+                    .help("Last checked \(lastChecked.formatted(date: .abbreviated, time: .standard))")
+                }
                 Button("Rescan All", systemImage: "arrow.clockwise") { startAll(rescan: true) }
                     .labelStyle(.iconOnly)
-                    .help("Rescan all servers")
+                    .keyboardShortcut("r", modifiers: .command)
+                    .help("Rescan all servers (⌘R)")
                     .disabled(servers.isEmpty || store.isAnyBusy)
                     .pointingHandCursor()
             }
@@ -347,6 +357,13 @@ struct RepoDeploymentView: View {
                     .inspectorColumnWidth(min: 260, ideal: 300, max: 420)
             }
         }
+    }
+    
+    private var lastChecked: Date? {
+        guard !servers.isEmpty else { return nil }
+        let dates = servers.compactMap { store.checkedAt[$0.persistentModelID] }
+        guard dates.count == servers.count else { return nil }
+        return dates.min()
     }
     
     private var envLocations: [EnvLocation] {
@@ -504,6 +521,7 @@ struct RepoDeploymentView: View {
                 }
             }
             try Task.checkCancellation()
+            store.checkedAt[id] = .now
             
             switch inspection {
             case .noProjectsPath:
@@ -539,6 +557,7 @@ struct RepoDeploymentView: View {
             }
         } catch {
             guard !Task.isCancelled else { return }
+            store.checkedAt[id] = .now
             store.statuses[id] = .failed(error.localizedDescription)
         }
     }

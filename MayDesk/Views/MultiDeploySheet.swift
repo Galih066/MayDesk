@@ -416,8 +416,10 @@ struct MultiDeploySheet: View {
         let newRun = MultiDeployRun(candidates: chosen)
         run = newRun
         let mode = mode
+        let activity = ActivityTracker.shared.begin("Pull & Restart \(repoName)")
         Task {
             await newRun.start(mode: mode)
+            ActivityTracker.shared.end(activity)
             onFinish()
         }
     }

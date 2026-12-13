@@ -371,6 +371,8 @@ private struct EnvFileViewer: View {
                     Button("Edit", systemImage: "pencil") {
                         startEditing()
                     }
+                    .keyboardShortcut("e", modifiers: .command)
+                    .help("Edit (⌘E)")
                     .disabled(isLoading)
                     .pointerStyle(.link)
                 }
@@ -521,7 +523,8 @@ private struct EnvFileViewer: View {
                 Button("Cancel") {
                     cancelEditing()
                 }
-                .help("Stop editing and undo the changes made since you clicked Edit.")
+                .keyboardShortcut(.cancelAction)
+                .help("Stop editing and undo the changes made since you clicked Edit. (Esc)")
                 .pointerStyle(.link)
                 
                 Button("Save") {
@@ -529,7 +532,8 @@ private struct EnvFileViewer: View {
                     isEditing = false
                     editStart = nil
                 }
-                .help("Keep these changes in MayDesk. They aren't sent to the server yet.")
+                .keyboardShortcut("s", modifiers: .command)
+                .help("Keep these changes in MayDesk. They aren't sent to the server yet. (⌘S)")
                 .buttonStyle(.borderedProminent)
                 .disabled(!hasEditChanges)
                 .pointerStyle(.link)
@@ -543,7 +547,8 @@ private struct EnvFileViewer: View {
                     Button("Apply to Server…") {
                         prepareApply()
                     }
-                    .help(issues > 0 ? "Fix the issues before applying." : "Write these changes to \(content?.name ?? "the file") on the server.")
+                    .keyboardShortcut("a", modifiers: [.command, .shift])
+                    .help(issues > 0 ? "Fix the issues before applying." : "Write these changes to \(content?.name ?? "the file") on the server. (⇧⌘A)")
                     .buttonStyle(.borderedProminent)
                     .disabled(issues > 0 || isLoading)
                     .pointerStyle(.link)

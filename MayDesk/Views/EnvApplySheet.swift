@@ -155,8 +155,10 @@ struct EnvApplySheet: View {
     private func apply (expectedHash: String?) {
         phase = .applying
         let request = request
+        let activity = ActivityTracker.shared.begin("Saving \(request.fileName) to \(request.serverName)")
         
         Task {
+            defer { ActivityTracker.shared.end(activity) }
             do {
                 let content = try await SSHService.writeEnvFile(
                     request.target,
