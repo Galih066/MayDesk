@@ -156,6 +156,8 @@ struct RepoDeploymentView: View {
     @State private var showMultiDeploy = false
     @State private var section: RepoSection = .deploy
     @State private var pendingLeave: LeaveAction?
+    @State private var contextDeploy: DeployRequest?
+    @State private var contextDeployServer: PersistentIdentifier?
     @Environment(\.dismiss) private var dismiss
     
     private let envDrafts = EnvDraftStore.shared
@@ -334,6 +336,16 @@ struct RepoDeploymentView: View {
             }
             .width(32)
         }
+        .contextMenu(forSelectionType: Server.ID.self) { ids in
+            serverMenu(ids)
+        }
+        .sheet(item: $contextDeploy) { request in
+            DeploySheet(request: request) {
+                if let id = contextDeployServer {
+                    start(id, rescan: false)
+                }
+            }
+        }
         .overlay {
             if servers.isEmpty {
                 ContentUnavailableView(
@@ -359,6 +371,119 @@ struct RepoDeploymentView: View {
         }
     }
     
+    @ViewBuilder
+    private func serverMenu (_ ids: Set<Server.ID>) -> some View {
+        if let id = ids.first, let server = servers.first(where: { $0.id == id }) {
+            let modelID = server.persistentModelID
+            
+            Button("Rescan This Server", systemImage: "arrow.clockwise") {
+                start(modelID, rescan: true)
+            }
+            .disabled(store.isBusy(modelID))
+            Button("Show Details", systemImage: "sidebar.right") {
+                selection = id
+            }
+            
+            Divider()
+            
+            deployItems(for: server)
+            
+            Divider()
+            
+            Button("Copy Host", systemImage: "doc.on.doc") {
+                Clipboard.copy(server.host)
+            }
+            Button("Copy SSH Command", systemImage: "terminal") {
+                Clipboard.copy(server.sshCommand)
+            }
+            copyPathItems(for: server)
+        }
+    }
+    
+    private func foundStates (for server: Server) -> [PathState] {
+        if case .found(let states) = store.status(for: server.persistentModelID) {
+            return states
+        }
+        return []
+    }
+    
+    private func deployBlocks (for server: Server, state: PathState) -> (processes: [PM2Process], pull: String?, restart: String?) {
+        let deployment = repo.deployments.first { $0.server === server && $0.path == state.path }
+        let processes = resolvedPM2Processes(state.pm2, path: state.path, deployment: deployment)
+        let pull = pullBlockReason(for: state, processes: processes)
+        let restart = processes.isEmpty ? "Choose the PM2 process first." : nil
+        return (processes, pull, restart)
+    }
+    
+    private func presentDeploy (server: Server, state: PathState, processes: [PM2Process], pull: Bool) {
+        contextDeployServer = server.persistentModelID
+        contextDeploy = makeDeployRequest(repo: repo, server: server, state: state, processes: processes, pull: pull)
+    }
+    
+    @ViewBuilder
+    private func deployItems (for server: Server) -> some View {
+        let states = foundStates(for: server)
+        let isBusy = store.isBusy(server.persistentModelID)
+        
+        if states.count > 1 {
+            Menu("Pull & Restart", systemImage: "arrow.down.circle") {
+                ForEach(states, id: \.path) { state in
+                    let blocks = deployBlocks(for: server, state: state)
+                    Button(state.path) {
+                        presentDeploy(server: server, state: state, processes: blocks.processes, pull: true)
+                    }
+                    .disabled(blocks.pull != nil || isBusy)
+                }
+            }
+            Menu("Restart Only", systemImage: "arrow.clockwise.circle") {
+                ForEach(states, id: \.path) { state in
+                    let blocks = deployBlocks(for: server, state: state)
+                    Button(state.path) {
+                        presentDeploy(server: server, state: state, processes: blocks.processes, pull: false)
+                    }
+                    .disabled(blocks.restart != nil || isBusy)
+                }
+            }
+        } else if let state = states.first {
+            let blocks = deployBlocks(for: server, state: state)
+            Button("Pull & Restart…", systemImage: "arrow.down.circle") {
+                presentDeploy(server: server, state: state, processes: blocks.processes, pull: true)
+            }
+            .disabled(blocks.pull != nil || isBusy)
+            Button("Restart Only…", systemImage: "arrow.clockwise.circle") {
+                presentDeploy(server: server, state: state, processes: blocks.processes, pull: false)
+            }
+            .disabled(blocks.restart != nil || isBusy)
+            if let reason = blocks.pull ?? blocks.restart {
+                Text(reason)
+            }
+        } else {
+            Button("Pull & Restart…", systemImage: "arrow.down.circle") { }
+                .disabled(true)
+            Button("Restart Only…", systemImage: "arrow.clockwise.circle") { }
+                .disabled(true)
+            Text(isBusy ? "Checking the server…" : "No deploy folder found on this server.")
+        }
+    }
+    
+    @ViewBuilder
+    private func copyPathItems (for server: Server) -> some View {
+        let paths = foundStates(for: server).map(\.path)
+        if paths.count > 1 {
+            Menu("Copy Path", systemImage: "folder") {
+                ForEach(paths, id: \.self) { path in
+                    Button(path) {
+                        Clipboard.copy(path)
+                    }
+                }
+            }
+        } else if let path = paths.first {
+            Button("Copy Path", systemImage: "folder") {
+                Clipboard.copy(path)
+            }
+        }
+    }
+    
     private var lastChecked: Date? {
         guard !servers.isEmpty else { return nil }
         let dates = servers.compactMap { store.checkedAt[$0.persistentModelID] }
@@ -371,7 +496,12 @@ struct RepoDeploymentView: View {
             let key = "\(server.host):\(server.port)|\(server.name)"
             
             func single (_ availability: EnvLocation.Availability) -> [EnvLocation] {
-                [EnvLocation(id: key, serverName: server.name, host: server.host, path: nil, target: nil, availability: availability, restart: .unavailable(""))]
+                var location = EnvLocation(id: key, serverName: server.name, host: server.host, path: nil, target: nil, availability: availability, restart: .unavailable(""))
+                location.sshCommand = server.sshCommand
+                if case .unavailable = availability {
+                    location.onRescan = { start(server.persistentModelID, rescan: true) }
+                }
+                return [location]
             }
             
             switch store.status(for: server.persistentModelID) {
@@ -407,7 +537,9 @@ struct RepoDeploymentView: View {
                         path: state.path,
                         target: SSHTarget(server),
                         availability: .ready,
-                        restart: restart
+                        restart: restart,
+                        sshCommand: server.sshCommand,
+                        onRescan: { start(server.persistentModelID, rescan: true) }
                     )
                 }
             }

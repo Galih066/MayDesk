@@ -21,6 +21,8 @@ struct RepoListView: View {
     @State private var deletingRepo: Repo?
     @State private var showDeleteAlert = false
     @State private var searchText = ""
+    @State private var selection: Set<Repo.ID> = []
+    @Environment(\.openURL) private var openURL
     
     private var filteredRepos: [Repo] {
         let query = searchText.trimmingCharacters(in: .whitespaces)
@@ -33,7 +35,7 @@ struct RepoListView: View {
     }
     
     var body: some View {
-        Table(filteredRepos) {
+        Table(filteredRepos, selection: $selection) {
             TableColumn("Name") { repo in
                 Text(repo.name).fontWeight(.medium)
             }
@@ -68,6 +70,32 @@ struct RepoListView: View {
             }
             .width(64)
         }
+        .contextMenu(forSelectionType: Repo.ID.self) { ids in
+            if let repo = repo(for: ids) {
+                Button("Edit…", systemImage: "pencil") {
+                    editingRepo = repo
+                }
+                Button("Open on GitHub", systemImage: "safari") {
+                    if let url = repo.webURL {
+                        openURL(url)
+                    }
+                }
+                .disabled(repo.webURL == nil)
+                Divider()
+                Button("Copy Remote URL", systemImage: "doc.on.doc") {
+                    Clipboard.copy(repo.remoteURL)
+                }
+                Divider()
+                Button("Delete…", systemImage: "trash", role: .destructive) {
+                    deletingRepo = repo
+                    showDeleteAlert = true
+                }
+            }
+        } primaryAction: { ids in
+            if let repo = repo(for: ids) {
+                editingRepo = repo
+            }
+        }
         .overlay {
             if repos.isEmpty {
                 ContentUnavailableView("There is no repository yet", systemImage: "shippingbox", description: Text("Click Add Repo to add a repository"))
@@ -85,5 +113,10 @@ struct RepoListView: View {
         } message: { repo in
             Text("Repository \"\(repo.name)\" along with its deployment locations will be deleted")
         }
+    }
+    
+    private func repo (for ids: Set<Repo.ID>) -> Repo? {
+        guard let id = ids.first else { return nil }
+        return repos.first { $0.id == id }
     }
 }

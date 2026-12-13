@@ -43,6 +43,7 @@ struct ServerListView: View {
     @State private var deletingServer: Server?
     @State private var statusStore = ConnectionStatusStore()
     @State private var searchText = ""
+    @State private var selection: Set<Server.ID> = []
     
     private var filteredServers: [Server] {
         let query = searchText.trimmingCharacters(in: .whitespaces)
@@ -56,7 +57,7 @@ struct ServerListView: View {
     }
     
     var body: some View {
-        Table(filteredServers) {
+        Table(filteredServers, selection: $selection) {
             TableColumn("") { server in
                 StatusIndicator(store: statusStore, id: server.persistentModelID)
                     .frame(maxWidth: .infinity)
@@ -107,6 +108,33 @@ struct ServerListView: View {
             }
             .width(90)
         }
+        .contextMenu(forSelectionType: Server.ID.self) { ids in
+            if let server = server(for: ids) {
+                Button("Edit…", systemImage: "pencil") {
+                    editingServer = server
+                }
+                Button("Test Connection", systemImage: "bolt.horizontal") {
+                    Task { await testConnection(server) }
+                }
+                .disabled(statusStore.isTesting(server.persistentModelID))
+                Divider()
+                Button("Copy Host", systemImage: "doc.on.doc") {
+                    Clipboard.copy(server.host)
+                }
+                Button("Copy SSH Command", systemImage: "terminal") {
+                    Clipboard.copy(server.sshCommand)
+                }
+                Divider()
+                Button("Delete…", systemImage: "trash", role: .destructive) {
+                    deletingServer = server
+                    showDeleteAlert = true
+                }
+            }
+        } primaryAction: { ids in
+            if let server = server(for: ids) {
+                editingServer = server
+            }
+        }
         .overlay {
             if servers.isEmpty {
                 ContentUnavailableView(
@@ -131,6 +159,11 @@ struct ServerListView: View {
         } message: { server in
             Text("Server \(server.name) will be deleted permanently")
         }
+    }
+    
+    private func server (for ids: Set<Server.ID>) -> Server? {
+        guard let id = ids.first else { return nil }
+        return servers.first { $0.id == id }
     }
     
     private func testConnection (_ server: Server) async {

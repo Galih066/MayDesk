@@ -26,6 +26,8 @@ struct EnvLocation: Identifiable {
     let target: SSHTarget?
     let availability: Availability
     let restart: Restart
+    var sshCommand: String? = nil
+    var onRescan: (() -> Void)? = nil
     
     var isReady: Bool {
         availability == .ready
@@ -111,6 +113,28 @@ struct EnvironmentView: View {
         }
     }
     
+    @ViewBuilder
+    private func locationMenu (_ location: EnvLocation) -> some View {
+        if let path = location.path {
+            Button("Copy Path", systemImage: "folder") {
+                Clipboard.copy(path)
+            }
+        }
+        Button("Copy Host", systemImage: "doc.on.doc") {
+            Clipboard.copy(location.host)
+        }
+        if let sshCommand = location.sshCommand {
+            Button("Copy SSH Command", systemImage: "terminal") {
+                Clipboard.copy(sshCommand)
+            }
+        }
+        Divider()
+        Button("Rescan This Server", systemImage: "arrow.clockwise") {
+            location.onRescan?()
+        }
+        .disabled(location.onRescan == nil)
+    }
+    
     private var discardTitle: String {
         guard let selection else { return "Discard changes?" }
         let count = drafts.drafts(in: [selection]).reduce(0) { $0 + max($1.draft.changeCount, 1) }
@@ -133,6 +157,9 @@ struct EnvironmentView: View {
                     }
                     .buttonStyle(.plain)
                     .disabled(!location.isReady)
+                    .contextMenu {
+                        locationMenu(location)
+                    }
                 }
             }
             .padding(8)

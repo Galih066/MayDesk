@@ -13,6 +13,7 @@ struct EnvTableView: View {
     let isEditing: Bool
     
     @State private var revealed: Set<EnvEntry.ID> = []
+    @State private var selection: Set<EnvEntry.ID> = []
     
     private let mask = "••••••••"
     
@@ -45,7 +46,7 @@ struct EnvTableView: View {
         let rows = rows
         
         VStack(spacing: 0) {
-            Table(rows) {
+            Table(rows, selection: $selection) {
                 TableColumn("") { row in
                     marker(row)
                         .frame(maxWidth: .infinity)
@@ -67,6 +68,11 @@ struct EnvTableView: View {
                         .frame(maxWidth: .infinity)
                 }
                 .width(56)
+            }
+            .contextMenu(forSelectionType: EnvEntry.ID.self) { ids in
+                if let id = ids.first, let row = self.rows.first(where: { $0.id == id }) {
+                    rowMenu(row)
+                }
             }
             .overlay {
                 if rows.isEmpty, !isEditing {
@@ -217,6 +223,44 @@ struct EnvTableView: View {
         .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
         .pointerStyle(.link)
+    }
+    
+    @ViewBuilder
+    private func rowMenu (_ row: Row) -> some View {
+        let entry = row.entry
+        let canCopyValue = row.isVisible && !entry.isDeleted && !entry.value.isEmpty
+        
+        Button("Copy Key", systemImage: "doc.on.doc") {
+            Clipboard.copy(entry.key)
+        }
+        Button("Copy Value", systemImage: "doc.on.doc.fill") {
+            Clipboard.copySecret(entry.value)
+        }
+        .disabled(!canCopyValue)
+        if !canCopyValue, !entry.value.isEmpty, !entry.isDeleted {
+            Text("Show the value first to copy it.")
+        }
+        
+        if row.canToggle {
+            Divider()
+            Button(row.isVisible ? "Hide Value" : "Show Value", systemImage: row.isVisible ? "eye.slash" : "eye") {
+                toggle(row.id)
+            }
+        }
+        
+        if isEditing {
+            Divider()
+            if entry.isDeleted {
+                Button("Undo Delete", systemImage: "arrow.uturn.backward") {
+                    document.setDeleted(row.id, false)
+                }
+            } else {
+                Button("Delete", systemImage: "trash", role: .destructive) {
+                    document.setDeleted(row.id, true)
+                    revealed.remove(row.id)
+                }
+            }
+        }
     }
     
     private func keyBinding (_ id: EnvEntry.ID) -> Binding<String> {
