@@ -9,7 +9,11 @@ import SwiftUI
 import SwiftData
 
 struct RepoListView: View {
-    @Query(sort: \Repo.createdAt) private var repos: [Repo]
+    @Query(sort: \Repo.createdAt) private var storedRepos: [Repo]
+    
+    private var repos: [Repo] {
+        storedRepos.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
     @Environment(\.modelContext) private var context
     
     @State private var isAdding = false

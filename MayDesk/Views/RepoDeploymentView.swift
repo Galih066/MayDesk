@@ -143,7 +143,11 @@ private enum RepoSection: String, CaseIterable, Identifiable {
 struct RepoDeploymentView: View {
     let repo: Repo
     
-    @Query(sort: \Server.createdAt) private var servers: [Server]
+    @Query(sort: \Server.createdAt) private var storedServers: [Server]
+    
+    private var servers: [Server] {
+        storedServers.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
     @Environment(\.modelContext) private var context
     
     @State private var store = DiscoveryStore()

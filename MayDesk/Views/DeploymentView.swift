@@ -9,7 +9,11 @@ import SwiftUI
 import SwiftData
 
 struct DeploymentView: View {
-    @Query(sort: \Repo.createdAt) private var repos: [Repo]
+    @Query(sort: \Repo.createdAt) private var storedRepos: [Repo]
+    
+    private var repos: [Repo] {
+        storedRepos.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
     
     private let columns = [GridItem(.adaptive(minimum: 220), spacing: 16)]
     
