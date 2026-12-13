@@ -10,6 +10,8 @@ import SwiftData
 
 @main
 struct MayDeskApp: App {
+    @NSApplicationDelegateAdaptor(MayDeskAppDelegate.self) private var appDelegate
+    
     var body: some Scene {
         WindowGroup {
             ContentView()
