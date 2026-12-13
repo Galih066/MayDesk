@@ -24,6 +24,17 @@ struct MayDeskApp: App {
             
             return WindowPlacement(.center, size: size)
         }
+        .commands {
+            CommandGroup(replacing: .help) {
+                KeyboardShortcutsCommand()
+            }
+        }
+        
+        Window("Keyboard Shortcuts", id: "keyboard-shortcuts") {
+            KeyboardShortcutsView()
+        }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
         
         Settings {
             SettingsView()
