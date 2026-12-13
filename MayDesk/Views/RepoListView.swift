@@ -53,22 +53,6 @@ struct RepoListView: View {
                 Text("\(repo.deployments.count)").monospacedDigit()
             }
             .width(min: 50, ideal: 60)
-            
-            TableColumn("") { repo in
-                HStack(spacing: 8) {
-                    Button("Edit", systemImage: "pencil") { editingRepo = repo }
-                        .pointerStyle(.link)
-                    Button("Delete", systemImage: "trash", role: .destructive) {
-                        deletingRepo = repo
-                        showDeleteAlert = true
-                    }
-                    .pointerStyle(.link)
-                }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            .width(64)
         }
         .contextMenu(forSelectionType: Repo.ID.self) { ids in
             if let repo = repo(for: ids) {

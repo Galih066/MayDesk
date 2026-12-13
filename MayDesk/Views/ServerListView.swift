@@ -88,25 +88,6 @@ struct ServerListView: View {
                 Text("\(server.deployments.count)").monospacedDigit()
             }
             .width(min: 50, ideal: 60)
-            
-            TableColumn("") { server in
-                HStack(spacing: 8) {
-                    TestButton(store: statusStore, id: server.persistentModelID) {
-                        Task { await testConnection(server) }
-                    }
-                    Button("Edit", systemImage: "pencil") { editingServer = server }
-                        .pointerStyle(.link)
-                    Button("Delete", systemImage: "trash", role: .destructive) {
-                        deletingServer = server
-                        showDeleteAlert = true
-                    }
-                    .pointerStyle(.link)
-                }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.borderless)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-            }
-            .width(90)
         }
         .contextMenu(forSelectionType: Server.ID.self) { ids in
             if let server = server(for: ids) {
@@ -194,17 +175,5 @@ private struct StatusIndicator: View {
         case .failed(let message):
             Circle().fill(.red).frame(width: 10, height: 10).help(message)
         }
-    }
-}
-
-private struct TestButton: View {
-    let store: ConnectionStatusStore
-    let id: PersistentIdentifier
-    let action: () -> Void
-    
-    var body: some View {
-        Button("Test", systemImage: "bolt.horizontal", action: action)
-            .disabled(store.isTesting(id))
-            .pointerStyle(.link)
     }
 }
