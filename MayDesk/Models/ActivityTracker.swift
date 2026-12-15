@@ -37,6 +37,10 @@ final class ActivityTracker {
 }
 
 final class MayDeskAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationWillTerminate (_ notification: Notification) {
+        Clipboard.clearSecretIfUnchanged()
+    }
+    
     func applicationShouldTerminate (_ sender: NSApplication) -> NSApplication.TerminateReply {
         let labels = Array(Set(ActivityTracker.shared.running.values)).sorted()
         guard !labels.isEmpty else { return .terminateNow }

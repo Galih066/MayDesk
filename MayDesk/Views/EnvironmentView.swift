@@ -410,7 +410,7 @@ private struct EnvFileViewer: View {
                         copyFile(content)
                     }
                     .labelStyle(.iconOnly)
-                    .help(isModified ? "Copy the whole file, including values (includes your changes not yet on the server)" : "Copy the whole file, including values")
+                    .help(isModified ? "Copy the whole file, including values (includes your changes not yet on the server). Cleared from the clipboard after 60 seconds." : "Copy the whole file, including values. Cleared from the clipboard after 60 seconds.")
                     .disabled(isLoading)
                     .pointerStyle(.link)
                 }
