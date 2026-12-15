@@ -27,10 +27,16 @@ private enum HealthState {
     }
 }
 
+private struct ConnectionFailure {
+    let message: String
+    let triedAt: Date
+}
+
 @MainActor
 @Observable
 private final class HealthStore {
     var states: [PersistentIdentifier: HealthState] = [:]
+    var failures: [PersistentIdentifier: ConnectionFailure] = [:]
     
     var isAnyLoading: Bool {
         states.values.contains { $0.isLoading }
@@ -59,11 +65,13 @@ private final class HealthStore {
                 switch result {
                 case .success(let health):
                     states[id] = .loaded(health)
+                    failures[id] = nil
                 case .failure(let error):
                     if Task.isCancelled || error is CancellationError {
                         states[id] = states[id]?.health.map { .loaded($0) }
                     } else {
                         states[id] = .failed(error.localizedDescription, previous: states[id]?.health)
+                        failures[id] = ConnectionFailure(message: error.localizedDescription, triedAt: .now)
                     }
                 }
             }
@@ -81,17 +89,55 @@ struct DashboardView: View {
         storedServers.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
     
+    private var unreachable: [Server] {
+        servers.filter { store.failures[$0.persistentModelID] != nil }
+    }
+    
+    private var reachable: [Server] {
+        servers.filter { store.failures[$0.persistentModelID] == nil }
+    }
+    
     private let columns = [GridItem(.adaptive(minimum: 280), spacing: 16)]
     
     var body: some View {
         ScrollView {
-            LazyVGrid(columns: columns, spacing: 16) {
-                ForEach(servers) { server in
-                    ServerCard(
-                        server: server,
-                        state: store.states[server.persistentModelID],
-                        onRefresh: { refresh([server]) }
-                    )
+            VStack(alignment: .leading, spacing: 24) {
+                if !unreachable.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Label("Not Connected (\(unreachable.count))", systemImage: "exclamationmark.triangle.fill")
+                            .font(.headline)
+                            .foregroundStyle(.red)
+                        LazyVGrid(columns: columns, spacing: 16) {
+                            ForEach(unreachable) { server in
+                                if let failure = store.failures[server.persistentModelID] {
+                                    UnreachableCard(
+                                        server: server,
+                                        failure: failure,
+                                        isRetrying: store.states[server.persistentModelID]?.isLoading ?? false,
+                                        onRetry: { refresh([server]) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                
+                if !reachable.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if !unreachable.isEmpty {
+                            Text("Servers (\(reachable.count))")
+                                .font(.headline)
+                        }
+                        LazyVGrid(columns: columns, spacing: 16) {
+                            ForEach(reachable) { server in
+                                ServerCard(
+                                    server: server,
+                                    state: store.states[server.persistentModelID],
+                                    onRefresh: { refresh([server]) }
+                                )
+                            }
+                        }
+                    }
                 }
             }
             .padding()
@@ -154,15 +200,6 @@ private struct ServerCard: View {
                     Spacer()
                 }
                 .frame(minHeight: 120)
-            }
-            
-            if case .failed(let message, _) = state {
-                Label(message, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .lineLimit(3)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .help(message)
             }
             
             Spacer(minLength: 0)
@@ -320,6 +357,70 @@ private struct ServerCard: View {
         let known = order.compactMap { status in counts[status].map { "\($0) \(status)" } }
         let others = counts.keys.filter { !order.contains($0) }.sorted().map { "\(counts[$0] ?? 0) \($0)" }
         return (known + others).joined(separator: " · ")
+    }
+}
+
+private struct UnreachableCard: View {
+    let server: Server
+    let failure: ConnectionFailure
+    let isRetrying: Bool
+    let onRetry: () -> Void
+    
+    private var address: String {
+        server.port == 22 ? "\(server.username)@\(server.host)" : "\(server.username)@\(server.host):\(server.port)"
+    }
+    
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Circle().fill(.red).frame(width: 8, height: 8)
+                Text(server.name)
+                    .font(.headline)
+                    .lineLimit(1)
+            }
+            
+            Text(address)
+                .font(.caption.monospaced())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(address)
+            
+            Text(failure.message)
+                .font(.caption)
+                .foregroundStyle(.red)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+                .help(failure.message)
+            
+            Spacer(minLength: 0)
+            
+            HStack {
+                TimelineView(.periodic(from: .now, by: 30)) { _ in
+                    Text("Tried \(failure.triedAt.formatted(.relative(presentation: .named)))")
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .help("Last tried \(failure.triedAt.formatted(date: .abbreviated, time: .standard))")
+                
+                Spacer()
+                
+                if isRetrying {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Button("Retry", action: onRetry)
+                        .controlSize(.small)
+                        .pointerStyle(.link)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, minHeight: 120, alignment: .topLeading)
+        .padding(14)
+        .background(.red.opacity(0.06), in: .rect(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(.red.opacity(0.35))
+        }
     }
 }
 
