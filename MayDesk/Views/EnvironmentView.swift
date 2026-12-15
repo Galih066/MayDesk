@@ -248,6 +248,7 @@ private struct EnvFileViewer: View {
     @State private var appliedFile: String?
     @State private var editStart: EnvDocument?
     @State private var restartRequest: DeployRequest?
+    @State private var copied = false
     
     private let drafts = EnvDraftStore.shared
     
@@ -400,6 +401,16 @@ private struct EnvFileViewer: View {
                     }
                     .keyboardShortcut("e", modifiers: .command)
                     .help("Edit (⌘E)")
+                    .disabled(isLoading)
+                    .pointerStyle(.link)
+                }
+                
+                if let content {
+                    Button(copied ? "Copied" : "Copy", systemImage: copied ? "checkmark" : "doc.on.doc") {
+                        copyFile(content)
+                    }
+                    .labelStyle(.iconOnly)
+                    .help(isModified ? "Copy the whole file, including values (includes your changes not yet on the server)" : "Copy the whole file, including values")
                     .disabled(isLoading)
                     .pointerStyle(.link)
                 }
@@ -676,6 +687,15 @@ private struct EnvFileViewer: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding()
             }
+        }
+    }
+    
+    private func copyFile (_ content: EnvFileContent) {
+        Clipboard.copySecret(rawText ?? liveDocument?.serialized() ?? content.text)
+        copied = true
+        Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            copied = false
         }
     }
     
