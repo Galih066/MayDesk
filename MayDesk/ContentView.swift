@@ -15,8 +15,21 @@ enum Feature: String, CaseIterable, Identifiable {
 struct ContentView: View {
     @State private var selected: Feature? = .dashboard
     @State private var isInitializationExpanded = true
+    @State private var isUnlocked = false
 
     var body: some View {
+        if isUnlocked {
+            mainView
+        } else {
+            LockView {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    isUnlocked = true
+                }
+            }
+        }
+    }
+
+    private var mainView: some View {
         NavigationSplitView {
             List(selection: $selected) {
                 NavigationLink(value: Feature.dashboard) {
