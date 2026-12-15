@@ -236,15 +236,18 @@ struct RepoDeploymentView: View {
                 .fixedSize()
                 .pointerStyle(.link)
             }
-            ToolbarItemGroup(placement: .primaryAction) {
-                if section == .deploy {
+            if section == .deploy {
+                ToolbarItem(placement: .primaryAction) {
                     Button("Pull & Restart…", systemImage: "arrow.down.circle") { showMultiDeploy = true }
                         .labelStyle(.titleAndIcon)
                         .help("Pull & Restart several servers")
                         .disabled(store.isAnyBusy || deployCandidates.isEmpty)
                         .pointingHandCursor()
                 }
-                if let lastChecked, !store.isAnyBusy {
+                ToolbarSpacer(.fixed, placement: .primaryAction)
+            }
+            if let lastChecked, !store.isAnyBusy {
+                ToolbarItem(placement: .primaryAction) {
                     TimelineView(.periodic(from: .now, by: 30)) { _ in
                         Text("Checked \(lastChecked.formatted(.relative(presentation: .named)))")
                             .font(.callout)
@@ -252,6 +255,9 @@ struct RepoDeploymentView: View {
                     }
                     .help("Last checked \(lastChecked.formatted(date: .abbreviated, time: .standard))")
                 }
+                .sharedBackgroundVisibility(.hidden)
+            }
+            ToolbarItem(placement: .primaryAction) {
                 Button("Rescan All", systemImage: "arrow.clockwise") { startAll(rescan: true) }
                     .labelStyle(.iconOnly)
                     .keyboardShortcut("r", modifiers: .command)
