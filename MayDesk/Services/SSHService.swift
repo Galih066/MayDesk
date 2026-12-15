@@ -360,7 +360,7 @@ nonisolated enum SSHService {
     fi
     """
 
-    private static var pm2Command: String {
+    static var pm2Command: String {
         let script = """
         \(nodePathSetup)
         if command -v pm2 >/dev/null 2>&1; then
@@ -383,6 +383,7 @@ nonisolated enum SSHService {
             let status: String?
             let execMode: String?
             let restartTime: Int?
+            let pmUptime: Double?
             
             enum CodingKeys: String, CodingKey {
                 case pmCwd = "pm_cwd"
@@ -390,21 +391,29 @@ nonisolated enum SSHService {
                 case status
                 case execMode = "exec_mode"
                 case restartTime = "restart_time"
+                case pmUptime = "pm_uptime"
             }
+        }
+        
+        struct Monit: Decodable {
+            let memory: Int64?
+            let cpu: Double?
         }
         
         let name: String
         let pmID: Int
         let env: Env
+        let monit: Monit?
         
         enum CodingKeys: String, CodingKey {
             case name
             case pmID = "pm_id"
             case env = "pm2_env"
+            case monit
         }
     }
     
-    private static func parsePM2 (_ output: String) -> PM2Snapshot {
+    static func parsePM2 (_ output: String) -> PM2Snapshot {
         if output.contains(pm2Missing) {
             return .missing
         }
@@ -430,7 +439,10 @@ nonisolated enum SSHService {
                     execPath: entry.env.pmExecPath ?? "",
                     status: entry.env.status ?? "unknown",
                     isCluster: entry.env.execMode?.contains("cluster") ?? false,
-                    restarts: entry.env.restartTime ?? 0
+                    restarts: entry.env.restartTime ?? 0,
+                    cpu: entry.monit?.cpu ?? 0,
+                    memory: entry.monit?.memory ?? 0,
+                    startedAt: entry.env.pmUptime.map { Date(timeIntervalSince1970: $0 / 1000) }
                 )
             })
         } catch {
@@ -668,6 +680,9 @@ nonisolated struct PM2Process: Sendable, Hashable {
     let status: String
     let isCluster: Bool
     let restarts: Int
+    var cpu: Double = 0
+    var memory: Int64 = 0
+    var startedAt: Date? = nil
     
     var restartAction: String {
         isCluster ? "reload" : "restart"
