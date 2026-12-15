@@ -11,6 +11,7 @@ import SwiftData
 struct ServerFormView: View {
     let server: Server?
     
+    @Query private var allServers: [Server]
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     
@@ -28,6 +29,40 @@ struct ServerFormView: View {
             && !username.trimmingCharacters(in: .whitespaces).isEmpty
             && !password.trimmingCharacters(in: .whitespaces).isEmpty
             && (1...65535).contains(port)
+    }
+    
+    private var otherServers: [Server] {
+        allServers.filter { $0.persistentModelID != server?.persistentModelID }
+    }
+    
+    private var sameConnection: Server? {
+        let host = host.trimmingCharacters(in: .whitespaces).lowercased()
+        let username = username.trimmingCharacters(in: .whitespaces)
+        guard !host.isEmpty, !username.isEmpty else { return nil }
+        return otherServers.first {
+            $0.host.trimmingCharacters(in: .whitespaces).lowercased() == host
+                && $0.port == port
+                && $0.username.trimmingCharacters(in: .whitespaces) == username
+        }
+    }
+    
+    private var sameName: Server? {
+        let name = name.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return nil }
+        return otherServers.first {
+            $0.name.trimmingCharacters(in: .whitespaces).localizedCaseInsensitiveCompare(name) == .orderedSame
+        }
+    }
+    
+    private var duplicateWarnings: [String] {
+        var warnings: [String] = []
+        if let sameConnection {
+            warnings.append("\"\(sameConnection.name)\" already uses \(username.trimmingCharacters(in: .whitespaces))@\(host.trimmingCharacters(in: .whitespaces)) on port \(port).")
+        }
+        if let sameName, sameName.persistentModelID != sameConnection?.persistentModelID {
+            warnings.append("Another server is already named \"\(sameName.name)\".")
+        }
+        return warnings
     }
     
     private func save () {
@@ -53,12 +88,27 @@ struct ServerFormView: View {
     
     var body: some View {
         Form {
-            Section(server == nil ? "Add Server" : "Edit Server") {
+            Section {
                 TextField("Name", text: $name, prompt: Text("Example API"))
                 TextField("Host", text: $host, prompt: Text("192.168.1.10"))
                 TextField("Port", value: $port, format: .number.grouping(.never))
                 TextField("Username", text: $username, prompt: Text("deployment"))
                 TextField("Password", text: $password, prompt: Text("*******"))
+            } header: {
+                Text(server == nil ? "Add Server" : "Edit Server")
+            } footer: {
+                if !duplicateWarnings.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(duplicateWarnings, id: \.self) { warning in
+                            Label(warning, systemImage: "exclamationmark.triangle.fill")
+                        }
+                        Text("You can still save, but it may be a duplicate.")
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+                }
             }
             
             Section {
