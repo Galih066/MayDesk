@@ -22,6 +22,7 @@ struct ServerFormView: View {
     @State private var password = ""
     @State private var projectsPath = ""
     @State private var useSudo = false
+    @State private var showPassword = false
     
     private var isValid: Bool {
         !name.trimmingCharacters(in: .whitespaces).isEmpty
@@ -93,7 +94,26 @@ struct ServerFormView: View {
                 TextField("Host", text: $host, prompt: Text("192.168.1.10"))
                 TextField("Port", value: $port, format: .number.grouping(.never))
                 TextField("Username", text: $username, prompt: Text("deployment"))
-                TextField("Password", text: $password, prompt: Text("*******"))
+                LabeledContent("Password") {
+                    HStack(spacing: 6) {
+                        Group {
+                            if showPassword {
+                                TextField("Password", text: $password, prompt: Text("*******"))
+                            } else {
+                                SecureField("Password", text: $password, prompt: Text("*******"))
+                            }
+                        }
+                        .labelsHidden()
+                        
+                        Button(showPassword ? "Hide Password" : "Show Password", systemImage: showPassword ? "eye.slash" : "eye") {
+                            showPassword.toggle()
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
+                        .help(showPassword ? "Hide password" : "Show password")
+                        .pointerStyle(.link)
+                    }
+                }
             } header: {
                 Text(server == nil ? "Add Server" : "Edit Server")
             } footer: {
