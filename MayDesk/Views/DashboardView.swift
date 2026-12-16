@@ -339,7 +339,8 @@ private struct ServerCard: View {
     
     private func diskDetail (_ metrics: ServerMetrics) -> String {
         guard let disk = metrics.mainDisk else { return "" }
-        return "\(disk.mount)  \(disk.used.formatted(.byteCount(style: .file))) / \(disk.total.formatted(.byteCount(style: .file)))"
+        let size = "\(disk.used.formatted(.byteCount(style: .file))) / \(disk.total.formatted(.byteCount(style: .file)))"
+        return disk.mount == "/" ? size : "\(disk.mount)  \(size)"
     }
     
     private func pm2Summary (_ snapshot: PM2Snapshot) -> some View {
