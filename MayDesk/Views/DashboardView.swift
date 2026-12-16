@@ -97,6 +97,18 @@ struct DashboardView: View {
         servers.filter { store.failures[$0.persistentModelID] == nil }
     }
     
+    private func warnings (for server: Server) -> [MetricWarning] {
+        store.states[server.persistentModelID]?.health?.metrics.warnings ?? []
+    }
+    
+    private var needsAttention: [Server] {
+        reachable.filter { !warnings(for: $0).isEmpty }
+    }
+    
+    private var healthy: [Server] {
+        reachable.filter { warnings(for: $0).isEmpty }
+    }
+    
     private let columns = [GridItem(.adaptive(minimum: 280), spacing: 16)]
     
     var body: some View {
@@ -122,21 +134,22 @@ struct DashboardView: View {
                     }
                 }
                 
-                if !reachable.isEmpty {
+                if !needsAttention.isEmpty {
                     VStack(alignment: .leading, spacing: 12) {
-                        if !unreachable.isEmpty {
-                            Text("Servers (\(reachable.count))")
+                        Label("Needs Attention (\(needsAttention.count))", systemImage: "exclamationmark.circle.fill")
+                            .font(.headline)
+                            .foregroundStyle(.orange)
+                        serverGrid(needsAttention)
+                    }
+                }
+                
+                if !healthy.isEmpty {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if !unreachable.isEmpty || !needsAttention.isEmpty {
+                            Text("Healthy (\(healthy.count))")
                                 .font(.headline)
                         }
-                        LazyVGrid(columns: columns, spacing: 16) {
-                            ForEach(reachable) { server in
-                                ServerCard(
-                                    server: server,
-                                    state: store.states[server.persistentModelID],
-                                    onRefresh: { refresh([server]) }
-                                )
-                            }
-                        }
+                        serverGrid(healthy)
                     }
                 }
             }
@@ -171,6 +184,19 @@ struct DashboardView: View {
         }
     }
     
+    private func serverGrid (_ list: [Server]) -> some View {
+        LazyVGrid(columns: columns, spacing: 16) {
+            ForEach(list) { server in
+                ServerCard(
+                    server: server,
+                    state: store.states[server.persistentModelID],
+                    warnings: warnings(for: server),
+                    onRefresh: { refresh([server]) }
+                )
+            }
+        }
+    }
+    
     private func refresh (_ targets: [Server]) {
         tasks.append(Task { await store.refresh(targets) })
     }
@@ -179,7 +205,12 @@ struct DashboardView: View {
 private struct ServerCard: View {
     let server: Server
     let state: HealthState?
+    let warnings: [MetricWarning]
     let onRefresh: () -> Void
+    
+    private func warns (_ kind: MetricWarning.Kind) -> Bool {
+        warnings.contains { $0.kind == kind }
+    }
     
     private var address: String {
         server.port == 22 ? "\(server.username)@\(server.host)" : "\(server.username)@\(server.host):\(server.port)"
@@ -188,6 +219,16 @@ private struct ServerCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
+            
+            if !warnings.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(warnings, id: \.self) { warning in
+                        Label(warning.message, systemImage: "exclamationmark.triangle.fill")
+                    }
+                }
+                .font(.caption)
+                .foregroundStyle(.orange)
+            }
             
             if let health = state?.health {
                 metrics(health.metrics)
@@ -210,8 +251,13 @@ private struct ServerCard: View {
         .padding(14)
         .background(.fill.quaternary, in: .rect(cornerRadius: 12))
         .overlay {
-            RoundedRectangle(cornerRadius: 12)
-                .strokeBorder(.separator)
+            if warnings.isEmpty {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(.separator)
+            } else {
+                RoundedRectangle(cornerRadius: 12)
+                    .strokeBorder(.orange.opacity(0.6), lineWidth: 1.5)
+            }
         }
     }
     
@@ -260,9 +306,9 @@ private struct ServerCard: View {
     
     private func metrics (_ metrics: ServerMetrics) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            MetricRow(title: "CPU", percent: metrics.cpuPercent, detail: cpuDetail(metrics))
-            MetricRow(title: "RAM", percent: metrics.memoryPercent, detail: memoryDetail(metrics))
-            MetricRow(title: "Disk", percent: metrics.mainDisk?.percent, detail: diskDetail(metrics))
+            MetricRow(title: "CPU", percent: metrics.cpuPercent, detail: cpuDetail(metrics), isWarning: warns(.cpu))
+            MetricRow(title: "RAM", percent: metrics.memoryPercent, detail: memoryDetail(metrics), isWarning: warns(.memory))
+            MetricRow(title: "Disk", percent: metrics.mainDisk?.percent, detail: diskDetail(metrics), isWarning: warns(.disk))
             if let uptime = metrics.uptime {
                 HStack {
                     Text("Uptime")
@@ -314,7 +360,7 @@ private struct ServerCard: View {
                     Text("No processes")
                         .foregroundStyle(.secondary)
                 } else {
-                    Text(Self.pm2Text(processes))
+                    PM2Counts(processes: processes)
                 }
             }
         }
@@ -346,17 +392,6 @@ private struct ServerCard: View {
         if days > 0 { return "\(days)d \(hours)h" }
         if hours > 0 { return "\(hours)h \(minutes)m" }
         return "\(minutes)m"
-    }
-    
-    private static func pm2Text (_ processes: [PM2Process]) -> String {
-        var counts: [String: Int] = [:]
-        for process in processes {
-            counts[process.status, default: 0] += 1
-        }
-        let order = ["online", "errored", "stopped", "stopping", "launching"]
-        let known = order.compactMap { status in counts[status].map { "\($0) \(status)" } }
-        let others = counts.keys.filter { !order.contains($0) }.sorted().map { "\(counts[$0] ?? 0) \($0)" }
-        return (known + others).joined(separator: " · ")
     }
 }
 
@@ -424,10 +459,49 @@ private struct UnreachableCard: View {
     }
 }
 
+private struct PM2Counts: View {
+    let processes: [PM2Process]
+    
+    private static let main = ["online", "errored", "stopped"]
+    
+    private func names (_ status: String) -> [String] {
+        processes.filter { $0.status == status }.map(\.name).sorted()
+    }
+    
+    private var otherStatuses: [String] {
+        Set(processes.map(\.status)).subtracting(Self.main).sorted()
+    }
+    
+    var body: some View {
+        HStack(spacing: 10) {
+            count("online", label: "online", color: .green)
+            count("errored", label: "error", color: .red)
+            count("stopped", label: "stopped", color: .gray)
+            ForEach(otherStatuses, id: \.self) { status in
+                count(status, label: status, color: .orange)
+            }
+        }
+    }
+    
+    private func count (_ status: String, label: String, color: Color) -> some View {
+        let list = names(status)
+        return HStack(spacing: 4) {
+            Circle()
+                .fill(color)
+                .frame(width: 6, height: 6)
+            Text("\(list.count) \(label)")
+                .monospacedDigit()
+        }
+        .opacity(list.isEmpty ? 0.4 : 1)
+        .help(list.isEmpty ? "No \(label) processes" : list.joined(separator: ", "))
+    }
+}
+
 private struct MetricRow: View {
     let title: String
     let percent: Double?
     let detail: String
+    var isWarning = false
     
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
@@ -438,6 +512,7 @@ private struct MetricRow: View {
                 Text(percent.map { "\(Int($0.rounded()))%" } ?? "–")
                     .monospacedDigit()
                     .fontWeight(.medium)
+                    .foregroundStyle(isWarning ? .orange : .primary)
                 Spacer()
                 Text(detail)
                     .foregroundStyle(.secondary)
@@ -449,6 +524,7 @@ private struct MetricRow: View {
             ProgressView(value: min(max(percent ?? 0, 0), 100), total: 100)
                 .progressViewStyle(.linear)
                 .controlSize(.small)
+                .tint(isWarning ? .orange : nil)
         }
     }
 }
