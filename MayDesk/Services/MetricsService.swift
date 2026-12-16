@@ -82,7 +82,9 @@ nonisolated extension ServerMetrics {
         }
         
         for disk in disks where disk.percent >= Self.diskWarningPercent {
-            warnings.append(MetricWarning(kind: .disk, message: "Disk \(Int(disk.percent.rounded()))% full on \(disk.mount)"))
+            let percent = Int(disk.percent.rounded())
+            let message = disk.mount == "/" ? "Main disk \(percent)% full" : "Disk \(percent)% full on \(disk.mount)"
+            warnings.append(MetricWarning(kind: .disk, message: message))
         }
         
         return warnings
