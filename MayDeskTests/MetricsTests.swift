@@ -62,6 +62,31 @@ struct MetricsTests {
         #expect(metrics.fullestDisk?.mount == "/")
     }
     
+    @Test func warnsWhenDiskReachesThreshold () {
+        let metrics = MetricsService.parseMetrics(sample)
+        #expect(metrics.warnings.map(\.kind) == [.disk])
+        #expect(metrics.warnings.first?.message == "Main disk 80% full")
+    }
+    
+    @Test func warnsOnHighLoadAndMemory () {
+        var metrics = ServerMetrics()
+        metrics.cpuCount = 2
+        metrics.load = [3.2, 1, 1]
+        metrics.memoryTotal = 100
+        metrics.memoryAvailable = 5
+        #expect(metrics.warnings.map(\.kind) == [.cpu, .memory])
+    }
+    
+    @Test func noWarningsBelowThresholds () {
+        var metrics = ServerMetrics()
+        metrics.cpuCount = 4
+        metrics.load = [5.9, 1, 1]
+        metrics.memoryTotal = 100
+        metrics.memoryAvailable = 11
+        metrics.disks = [DiskUsage(filesystem: "/dev/sda1", mount: "/", used: 79, available: 21)]
+        #expect(metrics.warnings.isEmpty)
+    }
+    
     @Test func missingSectionsStayEmpty () {
         let metrics = MetricsService.parseMetrics("__MAYDESK_STAT__\ncpu 1 2 3 4\n")
         #expect(metrics.cpuPercent == nil)
