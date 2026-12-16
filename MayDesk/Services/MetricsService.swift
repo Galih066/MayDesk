@@ -51,6 +51,44 @@ nonisolated struct ServerMetrics: Sendable, Hashable {
     }
 }
 
+nonisolated struct MetricWarning: Sendable, Hashable {
+    enum Kind: Sendable, Hashable {
+        case cpu
+        case memory
+        case disk
+    }
+    
+    let kind: Kind
+    let message: String
+}
+
+nonisolated extension ServerMetrics {
+    static let diskWarningPercent = 80.0
+    static let memoryWarningPercent = 90.0
+    static let loadPerCoreWarning = 1.5
+    
+    var warnings: [MetricWarning] {
+        var warnings: [MetricWarning] = []
+        
+        if let load = load.first, let cpuCount, cpuCount > 0, load >= Double(cpuCount) * Self.loadPerCoreWarning {
+            warnings.append(MetricWarning(
+                kind: .cpu,
+                message: "High load \(load.formatted(.number.precision(.fractionLength(2)))) on \(cpuCount) \(cpuCount == 1 ? "core" : "cores")"
+            ))
+        }
+        
+        if let memoryPercent, memoryPercent >= Self.memoryWarningPercent {
+            warnings.append(MetricWarning(kind: .memory, message: "RAM \(Int(memoryPercent.rounded()))% used"))
+        }
+        
+        for disk in disks where disk.percent >= Self.diskWarningPercent {
+            warnings.append(MetricWarning(kind: .disk, message: "Disk \(Int(disk.percent.rounded()))% full on \(disk.mount)"))
+        }
+        
+        return warnings
+    }
+}
+
 nonisolated struct ServerHealth: Sendable {
     let metrics: ServerMetrics
     let pm2: PM2Snapshot
