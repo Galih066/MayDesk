@@ -44,6 +44,8 @@ struct ServerListView: View {
     @State private var statusStore = ConnectionStatusStore()
     @State private var searchText = ""
     @State private var selection: Set<Server.ID> = []
+    @State private var showExport = false
+    @State private var exportSelection: [Server] = []
     
     private var filteredServers: [Server] {
         let query = searchText.trimmingCharacters(in: .whitespaces)
@@ -106,6 +108,10 @@ struct ServerListView: View {
                     Clipboard.copy(server.sshCommand)
                 }
                 Divider()
+                Button(ids.count > 1 ? "Export \(ids.count) Servers…" : "Export…", systemImage: "square.and.arrow.up") {
+                    presentExport(ids)
+                }
+                Divider()
                 Button("Delete…", systemImage: "trash", role: .destructive) {
                     deletingServer = server
                     showDeleteAlert = true
@@ -128,7 +134,21 @@ struct ServerListView: View {
             }
         }
         .searchable(text: $searchText, prompt: "Search name, host, or username")
-        .toolbar { Button("Add Server", systemImage: "plus") { isAdding = true }.labelStyle(.titleAndIcon).pointingHandCursor() }
+        .toolbar {
+            ToolbarItem {
+                Button("Export…", systemImage: "square.and.arrow.up") { presentExport(selection) }
+                    .help("Export servers to a file")
+                    .disabled(servers.isEmpty)
+                    .pointingHandCursor()
+            }
+            ToolbarSpacer(.fixed)
+            ToolbarItem {
+                Button("Add Server", systemImage: "plus") { isAdding = true }.labelStyle(.titleAndIcon).pointingHandCursor()
+            }
+        }
+        .sheet(isPresented: $showExport) {
+            ExportServersSheet(allServers: servers, selectedServers: exportSelection)
+        }
         .sheet(isPresented: $isAdding) { ServerFormView(server: nil) }
         .sheet(item: $editingServer) { server in ServerFormView(server: server)}
         .alert("Are you sure you want to delete this server?", isPresented: $showDeleteAlert, presenting: deletingServer) { server in
@@ -140,6 +160,11 @@ struct ServerListView: View {
         } message: { server in
             Text("Server \(server.name) will be deleted permanently")
         }
+    }
+    
+    private func presentExport (_ ids: Set<Server.ID>) {
+        exportSelection = servers.filter { ids.contains($0.id) }
+        showExport = true
     }
     
     private func server (for ids: Set<Server.ID>) -> Server? {
