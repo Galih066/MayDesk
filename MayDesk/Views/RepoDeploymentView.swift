@@ -535,7 +535,7 @@ struct RepoDeploymentView: View {
                     case .processes:
                         restart = .ready(makeDeployRequest(repo: repo, server: server, state: state, processes: processes, pull: false))
                     }
-
+                    
                     return EnvLocation(
                         id: "\(key)|\(state.path)",
                         serverName: server.name,
@@ -639,7 +639,8 @@ struct RepoDeploymentView: View {
         guard let server = servers.first(where: { $0.persistentModelID == id }) else { return }
         
         let target = SSHTarget(server)
-        let projectsPath = server.projectsPath.trimmingCharacters(in: .whitespaces)
+        let projectsPaths = server.scanPaths
+        let projectsPath = projectsPaths.joined(separator: ", ")
         let savedDeployments = repo.deployments.filter { $0.server === server }
         let knownPaths = rescan ? [] : savedDeployments.map(\.path)
         let store = store
@@ -651,7 +652,7 @@ struct RepoDeploymentView: View {
                 target,
                 remoteURL: repo.remoteURL,
                 knownPaths: knownPaths,
-                projectsPath: projectsPath
+                projectsPaths: projectsPaths
             ) { phase in
                 switch phase {
                 case .scanning: store.statuses[id] = .scanning(projectsPath)
@@ -665,7 +666,7 @@ struct RepoDeploymentView: View {
             case .noProjectsPath:
                 store.statuses[id] = .noProjectsPath
             case .missingDirectory:
-                store.statuses[id] = .failed("Folder \(projectsPath) not found on server")
+                store.statuses[id] = .failed(projectsPaths.count == 1 ? "Folder \(projectsPath) not found on server" : "None of these folders exist on the server: \(projectsPath)")
             case .notFound:
                 savedDeployments.forEach(context.delete)
                 store.statuses[id] = .notFound(projectsPath)
@@ -1321,14 +1322,14 @@ private struct PM2Section: View {
     private func recommendations (from processes: [PM2Process]) -> [PM2Process] {
         let folderName = (path as NSString).lastPathComponent.lowercased()
         let repoName = repo.name.lowercased()
-        let projectsPath = server.projectsPath.trimmingCharacters(in: .whitespaces)
+        let projectsPaths = server.scanPaths
         
         func score (_ process: PM2Process) -> Int {
             let name = process.name.lowercased()
             var score = 0
             if name.contains(folderName) || folderName.contains(name) { score += 2 }
             if name.contains(repoName) || repoName.contains(name) { score += 2 }
-            if !projectsPath.isEmpty, process.cwd.hasPrefix(projectsPath) { score += 1 }
+            if projectsPaths.contains(where: { process.cwd.hasPrefix($0) }) { score += 1 }
             return score
         }
         
