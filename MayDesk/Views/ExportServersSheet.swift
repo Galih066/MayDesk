@@ -198,9 +198,10 @@ struct ExportServersSheet: View {
                 host: server.host,
                 port: server.port,
                 username: server.username,
-                projectsPath: server.projectsPath,
+                projectsPath: server.scanPaths.first ?? "",
                 useSudo: server.useSudo,
-                password: password
+                password: password,
+                projectsPaths: server.scanPaths
             )
         }
         let secret = includePasswords ? passphrase : nil
