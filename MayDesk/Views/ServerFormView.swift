@@ -20,7 +20,7 @@ struct ServerFormView: View {
     @State private var port = 22
     @State private var username = ""
     @State private var password = ""
-    @State private var projectsPath = ""
+    @State private var projectsPaths: [PathItem] = [PathItem()]
     @State private var useSudo = false
     @State private var showPassword = false
     
@@ -72,13 +72,13 @@ struct ServerFormView: View {
             server.host = host
             server.port = port
             server.username = username
-            server.projectsPath = projectsPath.trimmingCharacters(in: .whitespaces)
+            server.setScanPaths(projectsPaths.map(\.value))
             server.useSudo = useSudo
             
             KeychainService.save(password, for: server.credentialId.uuidString)
         } else {
             let newServer = Server(name: name, host: host, port: port, username: username)
-            newServer.projectsPath = projectsPath.trimmingCharacters(in: .whitespaces)
+            newServer.setScanPaths(projectsPaths.map(\.value))
             newServer.useSudo = useSudo
             context.insert(newServer)
             KeychainService.save(password, for: newServer.credentialId.uuidString)
@@ -132,10 +132,33 @@ struct ServerFormView: View {
             }
             
             Section {
-                TextField("Projects Path", text: $projectsPath, prompt: Text("/var/www/html"))
+                ForEach($projectsPaths) { $item in
+                    let isFirst = item.id == projectsPaths.first?.id
+                    LabeledContent(isFirst ? "Projects Paths" : "") {
+                        HStack(spacing: 6) {
+                            TextField("Path", text: $item.value, prompt: Text(isFirst ? "/var/www/html/api" : "/var/www/html"))
+                                .labelsHidden()
+                                .font(.body.monospaced())
+                            if projectsPaths.count > 1 {
+                                Button("Remove Path", systemImage: "minus.circle") {
+                                    projectsPaths.removeAll { $0.id == item.id }
+                                }
+                                .labelStyle(.iconOnly)
+                                .buttonStyle(.borderless)
+                                .help("Remove this path")
+                                .pointerStyle(.link)
+                            }
+                        }
+                    }
+                }
+                Button("Add Path", systemImage: "plus") {
+                    projectsPaths.append(PathItem())
+                }
+                .buttonStyle(.borderless)
+                .pointerStyle(.link)
                 Toggle("Use sudo", isOn: $useSudo)
             } footer: {
-                Text("Folder on this server where repositories are cloned. MayDesk looks for repositories inside it. Turn on Use sudo if the folder is only readable as root; MayDesk runs the scan with sudo using this user's password.")
+                Text("Folders on this server where repositories live. MayDesk checks each folder itself and the folders directly inside it, so add /var/www/html for an app cloned right there and /var/www/html/api for repositories cloned inside api. Turn on Use sudo if a folder is only readable as root; MayDesk runs the scan with sudo using this user's password.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -152,10 +175,16 @@ struct ServerFormView: View {
                 host = server.host
                 port = server.port
                 username = server.username
-                projectsPath = server.projectsPath
+                let paths = server.scanPaths
+                projectsPaths = paths.isEmpty ? [PathItem()] : paths.map { PathItem(value: $0) }
                 useSudo = server.useSudo
                 password = KeychainService.read(for: server.credentialId.uuidString) ?? ""
             }
         }
     }
+}
+
+private struct PathItem: Identifiable {
+    let id = UUID()
+    var value = ""
 }
