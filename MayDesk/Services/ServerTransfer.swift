@@ -27,6 +27,7 @@ nonisolated struct ServerExportFile: Codable, Sendable {
         var projectsPath: String
         var useSudo: Bool
         var password: String?
+        var projectsPaths: [String]? = nil
     }
     
     var format = ServerTransfer.format
