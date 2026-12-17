@@ -17,7 +17,8 @@ struct DeployRequest: Identifiable {
     let warnings: [String]
     
     var actionTitle: String {
-        plan.pull ? "Pull & Restart" : "Restart"
+        guard plan.pull else { return "Restart" }
+        return plan.processes.isEmpty ? "Pull" : "Pull & Restart"
     }
 }
 
@@ -52,7 +53,7 @@ struct DeploySheet: View {
         if request.plan.pull { steps.append(.pull) }
         steps += request.plan.commands.enumerated().map { DeployStep.command($0.offset, $0.element) }
         steps += request.plan.processes.map { DeployStep.restart($0.name) }
-        steps.append(.verify)
+        if !request.plan.processes.isEmpty { steps.append(.verify) }
         return steps
     }
     

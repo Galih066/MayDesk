@@ -199,6 +199,7 @@ struct MultiDeploySheet: View {
     let repoName: String
     let candidates: [DeployCandidate]
     let commands: [String]
+    var usesPM2 = true
     let onFinish: () -> Void
     
     @Environment(\.dismiss) private var dismiss
@@ -217,6 +218,10 @@ struct MultiDeploySheet: View {
         }
     }
     
+    private var actionTitle: String {
+        usesPM2 ? "Pull & Restart" : "Pull"
+    }
+    
     private var isLocked: Bool {
         guard let run else { return false }
         return run.phase != .finished
@@ -225,8 +230,8 @@ struct MultiDeploySheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Pull & Restart \(repoName)").font(.title3.weight(.semibold))
-                Text("Each server runs: \((["git pull --ff-only"] + commands + ["pm2 restart/reload", "check online"]).joined(separator: " → "))")
+                Text("\(actionTitle) \(repoName)").font(.title3.weight(.semibold))
+                Text("Each server runs: \((["git pull --ff-only"] + commands + (usesPM2 ? ["pm2 restart/reload", "check online"] : [])).joined(separator: " → "))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -416,7 +421,7 @@ struct MultiDeploySheet: View {
         let newRun = MultiDeployRun(candidates: chosen)
         run = newRun
         let mode = mode
-        let activity = ActivityTracker.shared.begin("Pull & Restart \(repoName)")
+        let activity = ActivityTracker.shared.begin("\(actionTitle) \(repoName)")
         Task {
             await newRun.start(mode: mode)
             ActivityTracker.shared.end(activity)

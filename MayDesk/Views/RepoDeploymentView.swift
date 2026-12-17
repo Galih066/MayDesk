@@ -238,9 +238,9 @@ struct RepoDeploymentView: View {
             }
             if section == .deploy {
                 ToolbarItem(placement: .primaryAction) {
-                    Button("Pull & Restart…", systemImage: "arrow.down.circle") { showMultiDeploy = true }
+                    Button("\(repo.pullActionTitle)…", systemImage: "arrow.down.circle") { showMultiDeploy = true }
                         .labelStyle(.titleAndIcon)
-                        .help("Pull & Restart several servers")
+                        .help("\(repo.pullActionTitle) several servers")
                         .disabled(store.isAnyBusy || deployCandidates.isEmpty)
                         .pointingHandCursor()
                 }
@@ -271,6 +271,7 @@ struct RepoDeploymentView: View {
                 repoName: repo.name,
                 candidates: deployCandidates,
                 commands: repo.additionalCommands,
+                usesPM2: repo.usesPM2,
                 onFinish: { startAll(rescan: false) }
             )
         }
@@ -416,8 +417,8 @@ struct RepoDeploymentView: View {
     private func deployBlocks (for server: Server, state: PathState) -> (processes: [PM2Process], pull: String?, restart: String?) {
         let deployment = repo.deployments.first { $0.server === server && $0.path == state.path }
         let processes = resolvedPM2Processes(state.pm2, path: state.path, deployment: deployment)
-        let pull = pullBlockReason(for: state, processes: processes)
-        let restart = processes.isEmpty ? "Choose the PM2 process first." : nil
+        let pull = pullBlockReason(for: state, processes: processes, repo: repo)
+        let restart = restartBlockReason(processes: processes, repo: repo)
         return (processes, pull, restart)
     }
     
@@ -432,7 +433,7 @@ struct RepoDeploymentView: View {
         let isBusy = store.isBusy(server.persistentModelID)
         
         if states.count > 1 {
-            Menu("Pull & Restart", systemImage: "arrow.down.circle") {
+            Menu(repo.pullActionTitle, systemImage: "arrow.down.circle") {
                 ForEach(states, id: \.path) { state in
                     let blocks = deployBlocks(for: server, state: state)
                     Button(state.path) {
@@ -441,33 +442,39 @@ struct RepoDeploymentView: View {
                     .disabled(blocks.pull != nil || isBusy)
                 }
             }
-            Menu("Restart Only", systemImage: "arrow.clockwise.circle") {
-                ForEach(states, id: \.path) { state in
-                    let blocks = deployBlocks(for: server, state: state)
-                    Button(state.path) {
-                        presentDeploy(server: server, state: state, processes: blocks.processes, pull: false)
+            if repo.usesPM2 {
+                Menu("Restart Only", systemImage: "arrow.clockwise.circle") {
+                    ForEach(states, id: \.path) { state in
+                        let blocks = deployBlocks(for: server, state: state)
+                        Button(state.path) {
+                            presentDeploy(server: server, state: state, processes: blocks.processes, pull: false)
+                        }
+                        .disabled(blocks.restart != nil || isBusy)
                     }
-                    .disabled(blocks.restart != nil || isBusy)
                 }
             }
         } else if let state = states.first {
             let blocks = deployBlocks(for: server, state: state)
-            Button("Pull & Restart…", systemImage: "arrow.down.circle") {
+            Button("\(repo.pullActionTitle)…", systemImage: "arrow.down.circle") {
                 presentDeploy(server: server, state: state, processes: blocks.processes, pull: true)
             }
             .disabled(blocks.pull != nil || isBusy)
-            Button("Restart Only…", systemImage: "arrow.clockwise.circle") {
-                presentDeploy(server: server, state: state, processes: blocks.processes, pull: false)
+            if repo.usesPM2 {
+                Button("Restart Only…", systemImage: "arrow.clockwise.circle") {
+                    presentDeploy(server: server, state: state, processes: blocks.processes, pull: false)
+                }
+                .disabled(blocks.restart != nil || isBusy)
             }
-            .disabled(blocks.restart != nil || isBusy)
             if let reason = blocks.pull ?? blocks.restart {
                 Text(reason)
             }
         } else {
-            Button("Pull & Restart…", systemImage: "arrow.down.circle") { }
+            Button("\(repo.pullActionTitle)…", systemImage: "arrow.down.circle") { }
                 .disabled(true)
-            Button("Restart Only…", systemImage: "arrow.clockwise.circle") { }
-                .disabled(true)
+            if repo.usesPM2 {
+                Button("Restart Only…", systemImage: "arrow.clockwise.circle") { }
+                    .disabled(true)
+            }
             Text(isBusy ? "Checking the server…" : "No deploy folder found on this server.")
         }
     }
@@ -524,6 +531,8 @@ struct RepoDeploymentView: View {
                     let processes = resolvedPM2Processes(state.pm2, path: state.path, deployment: deployment)
                     let restart: EnvLocation.Restart
                     switch state.pm2 {
+                    case _ where !repo.usesPM2:
+                        restart = .unavailable("This repository is set to restart nothing after changes.")
                     case .missing:
                         restart = .unavailable(server.useSudo
                             ? "pm2 command not found for root on this server."
@@ -559,7 +568,7 @@ struct RepoDeploymentView: View {
             return states.map { state in
                 let deployment = repo.deployments.first { $0.server === server && $0.path == state.path }
                 let processes = resolvedPM2Processes(state.pm2, path: state.path, deployment: deployment)
-                let block = pullBlockReason(for: state, processes: processes)
+                let block = pullBlockReason(for: state, processes: processes, repo: repo)
                 var isBehind = false
                 if case .behind = state.remote { isBehind = true }
                 
@@ -1010,13 +1019,15 @@ private struct ServerInspector: View {
                     InspectorRow(title: "Commit", value: state.sha.isEmpty ? "—" : state.sha, monospaced: true)
                     remoteRow(for: state.remote)
                     conflictRow(for: state)
-                    PM2Section(
-                        snapshot: state.pm2,
-                        path: state.path,
-                        server: server,
-                        repo: repo,
-                        deployment: deployment(for: state)
-                    )
+                    if repo.usesPM2 {
+                        PM2Section(
+                            snapshot: state.pm2,
+                            path: state.path,
+                            server: server,
+                            repo: repo,
+                            deployment: deployment(for: state)
+                        )
+                    }
                     actions(for: state)
                     fileLists(for: state)
                 }
@@ -1031,23 +1042,25 @@ private struct ServerInspector: View {
     @ViewBuilder
     private func actions (for state: PathState) -> some View {
         let processes = resolvedPM2Processes(state.pm2, path: state.path, deployment: deployment(for: state))
-        let pullBlock = pullBlockReason(for: state, processes: processes)
-        let restartBlock = processes.isEmpty ? "Choose the PM2 process first." : nil
+        let pullBlock = pullBlockReason(for: state, processes: processes, repo: repo)
+        let restartBlock = repo.usesPM2 ? restartBlockReason(processes: processes, repo: repo) : nil
         
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
-                Button("Pull & Restart", systemImage: "arrow.down.circle") {
+                Button(repo.pullActionTitle, systemImage: "arrow.down.circle") {
                     deployRequest = makeRequest(for: state, processes: processes, pull: true)
                 }
                 .buttonStyle(.borderedProminent)
                 .disabled(pullBlock != nil || store.isBusy(id))
                 .pointerStyle(.link)
                 
-                Button("Restart only", systemImage: "arrow.clockwise.circle") {
-                    deployRequest = makeRequest(for: state, processes: processes, pull: false)
+                if repo.usesPM2 {
+                    Button("Restart only", systemImage: "arrow.clockwise.circle") {
+                        deployRequest = makeRequest(for: state, processes: processes, pull: false)
+                    }
+                    .disabled(restartBlock != nil || store.isBusy(id))
+                    .pointerStyle(.link)
                 }
-                .disabled(restartBlock != nil || store.isBusy(id))
-                .pointerStyle(.link)
             }
             
             if let reason = pullBlock ?? restartBlock {
@@ -1166,7 +1179,12 @@ private struct InspectorRow: View {
     }
 }
 
-private func pullBlockReason (for state: PathState, processes: [PM2Process]) -> String? {
+private func restartBlockReason (processes: [PM2Process], repo: Repo) -> String? {
+    guard repo.usesPM2 else { return "This repository is set to restart nothing after pull." }
+    return processes.isEmpty ? "Choose the PM2 process first." : nil
+}
+
+private func pullBlockReason (for state: PathState, processes: [PM2Process], repo: Repo) -> String? {
     if state.sha.isEmpty { return "This folder isn't a git repository anymore. Try rescan." }
     if state.conflict != nil { return "Resolve the conflict on the server before pulling." }
     
@@ -1179,11 +1197,11 @@ private func pullBlockReason (for state: PathState, processes: [PM2Process]) -> 
     case .behind, .needsToken, .invalidToken: break
     }
     
-    return processes.isEmpty ? "Choose the PM2 process first." : nil
+    return repo.usesPM2 && processes.isEmpty ? "Choose the PM2 process first." : nil
 }
 
 private func makeDeployRequest (repo: Repo, server: Server, state: PathState, processes: [PM2Process], pull: Bool) -> DeployRequest {
-    let targets = processes.map { PM2Target(name: $0.name, action: $0.restartAction) }
+    let targets = repo.usesPM2 ? processes.map { PM2Target(name: $0.name, action: $0.restartAction) } : []
     let commands = pull ? repo.additionalCommands : []
     let restartLine = targets.map { "pm2 \($0.action) \($0.name)" }.joined(separator: ", ")
     
@@ -1205,15 +1223,19 @@ private func makeDeployRequest (repo: Repo, server: Server, state: PathState, pr
             warnings.append("\(modified) local \(modified == 1 ? "change" : "changes") on the server will be kept.")
         }
     }
-    summary.append("Then \(restartLine)")
-    summary.append("Check that PM2 reports the \(targets.count == 1 ? "process" : "processes") as online")
+    if targets.isEmpty {
+        summary.append("Nothing is restarted. Changes are live once the files are pulled.")
+    } else {
+        summary.append("Then \(restartLine)")
+        summary.append("Check that PM2 reports the \(targets.count == 1 ? "process" : "processes") as online")
+    }
     
     if server.useSudo {
         warnings.append("Runs as root via sudo.")
     }
     
     return DeployRequest(
-        title: pull ? "Pull & Restart \(repo.name)" : "Restart \(repo.name)",
+        title: pull ? "\(repo.pullActionTitle) \(repo.name)" : "Restart \(repo.name)",
         serverName: "\(server.name) · \(state.path)",
         target: SSHTarget(server),
         plan: DeployPlan(
