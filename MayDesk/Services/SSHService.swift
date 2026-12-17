@@ -136,7 +136,7 @@ nonisolated enum SSHService {
         _ target: SSHTarget,
         remoteURL: String,
         knownPaths: [String],
-        projectsPath: String,
+        projectsPaths: [String],
         onPhase: @escaping @Sendable @MainActor (InspectPhase) -> Void
     ) async throws -> Inspection {
         let password = try password(for: target)
@@ -150,15 +150,15 @@ nonisolated enum SSHService {
             let discovered = paths.isEmpty
             
             if discovered {
-                guard !projectsPath.isEmpty else {
+                guard !projectsPaths.isEmpty else {
                     try await client.close()
                     return .noProjectsPath
                 }
                 
                 await onPhase(.scanning)
-                let output = try await run(scanCommand(for: projectsPath), on: client, sudoPassword: sudoPassword)
+                let output = try await run(scanCommand(for: projectsPaths), on: client, sudoPassword: sudoPassword)
                 
-                switch parseScan(output) {
+                switch parseScan(output, rootCount: projectsPaths.count) {
                 case .missingDirectory:
                     try await client.close()
                     return .missingDirectory
@@ -200,7 +200,7 @@ nonisolated enum SSHService {
         if sudoPassword == nil, input == nil {
             return String(buffer: try await client.executeCommand(command))
         }
-
+        
         var stdout = ""
         var stderr = ""
         let fullCommand = sudoPassword == nil ? command : "sudo -S -p '' -H -- \(command)"
@@ -208,11 +208,11 @@ nonisolated enum SSHService {
         if let sudoPassword { stdin += sudoPassword + "\n" }
         if let input { stdin += input + "\n" }
         let payload = stdin
-
+        
         do {
             try await client.withExec(fullCommand) { inbound, outbound in
                 try await outbound.write(ByteBuffer(string: payload))
-
+                
                 for try await chunk in inbound {
                     switch chunk {
                     case .stdout(let buffer):
@@ -251,34 +251,55 @@ nonisolated enum SSHService {
     
     private static let missingDirectoryMarker = "__MAYDESK_NO_DIR__"
     
-    private static func scanCommand (for projectsPath: String) -> String {
+    static func scanCommand (for projectsPaths: [String]) -> String {
         let script = """
-        cd -- "$1" 2>/dev/null || { echo "\(missingDirectoryMarker)"; exit 0; }
-        for d in */; do
-          [ -d "$d.git" ] || continue
-          u=$(git -C "$d" -c safe.directory="*" config --get remote.origin.url 2>/dev/null)
-          printf "%s\\t%s\\n" "$PWD/${d%/}" "$u"
+        for root in "$@"; do
+          (
+            if ! cd -- "$root" 2>/dev/null; then
+              printf "%s\\t%s\\n" "\(missingDirectoryMarker)" "$root"
+              exit 0
+            fi
+            if [ -d ".git" ]; then
+              u=$(git -C . -c safe.directory="*" config --get remote.origin.url 2>/dev/null)
+              printf "%s\\t%s\\n" "$PWD" "$u"
+            fi
+            for d in */; do
+              [ -d "$d.git" ] || continue
+              u=$(git -C "$d" -c safe.directory="*" config --get remote.origin.url 2>/dev/null)
+              printf "%s\\t%s\\n" "$PWD/${d%/}" "$u"
+            done
+          )
         done
         exit 0
         """
-        return "sh -c \(shellQuoted(script)) sh \(shellQuoted(projectsPath))"
+        let arguments = projectsPaths.map(shellQuoted).joined(separator: " ")
+        return "sh -c \(shellQuoted(script)) sh \(arguments)"
     }
     
     static func shellQuoted (_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
     
-    private static func parseScan (_ output: String) -> ProjectScan {
+    static func parseScan (_ output: String, rootCount: Int) -> ProjectScan {
         let lines = output.split(whereSeparator: \.isNewline).map(String.init)
+        var missing = 0
+        var seen: Set<String> = []
+        var repos: [DiscoveredRepo] = []
         
-        if lines.contains(missingDirectoryMarker) {
-            return .missingDirectory
+        for line in lines {
+            let parts = line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
+            guard let first = parts.first, !first.isEmpty else { continue }
+            if first == missingDirectoryMarker {
+                missing += 1
+                continue
+            }
+            let path = String(first)
+            guard seen.insert(path).inserted else { continue }
+            repos.append(DiscoveredRepo(path: path, remoteURL: parts.count > 1 ? String(parts[1]) : ""))
         }
         
-        let repos = lines.compactMap { line -> DiscoveredRepo? in
-            let parts = line.split(separator: "\t", maxSplits: 1, omittingEmptySubsequences: false)
-            guard let path = parts.first, !path.isEmpty else { return nil }
-            return DiscoveredRepo(path: String(path), remoteURL: parts.count > 1 ? String(parts[1]) : "")
+        if repos.isEmpty, missing > 0, missing >= rootCount {
+            return .missingDirectory
         }
         return .repos(repos)
     }
@@ -359,7 +380,7 @@ nonisolated enum SSHService {
       done
     fi
     """
-
+    
     static var pm2Command: String {
         let script = """
         \(nodePathSetup)
