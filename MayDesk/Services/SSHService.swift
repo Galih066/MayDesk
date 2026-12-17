@@ -524,6 +524,11 @@ nonisolated extension SSHService {
                 }
             }
             
+            guard !plan.processes.isEmpty else {
+                try? await client.close()
+                return true
+            }
+            
             await onEvent(.started(.verify))
             try await Task.sleep(for: .seconds(3))
             let verified = await verify(plan.processes.map(\.name), on: client, sudoPassword: sudoPassword, onOutput: output)
