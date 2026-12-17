@@ -13,10 +13,24 @@ final class Repo {
     var name: String
     var remoteURL: String
     var additionalCommands: [String] = []
+    var afterPullRaw: String = AfterPull.restartPM2.rawValue
     var createdAt: Date
     
     @Relationship(deleteRule: .cascade, inverse: \Deployment.repo)
     var deployments: [Deployment] = []
+    
+    var afterPull: AfterPull {
+        get { AfterPull(rawValue: afterPullRaw) ?? .restartPM2 }
+        set { afterPullRaw = newValue.rawValue }
+    }
+    
+    var usesPM2: Bool {
+        afterPull == .restartPM2
+    }
+    
+    var pullActionTitle: String {
+        usesPM2 ? "Pull & Restart" : "Pull"
+    }
     
     init (name: String, remoteURL: String) {
         self.name = name
@@ -50,5 +64,19 @@ final class Repo {
             value.removeLast(4)
         }
         return value
+    }
+}
+
+nonisolated enum AfterPull: String, CaseIterable, Identifiable, Sendable {
+    case restartPM2 = "pm2"
+    case nothing = "none"
+    
+    var id: String { rawValue }
+    
+    var title: String {
+        switch self {
+        case .restartPM2: "Restart PM2"
+        case .nothing: "Nothing"
+        }
     }
 }
