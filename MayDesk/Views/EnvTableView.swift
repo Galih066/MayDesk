@@ -14,6 +14,8 @@ struct EnvTableView: View {
     
     @State private var revealed: Set<EnvEntry.ID> = []
     @State private var selection: Set<EnvEntry.ID> = []
+    @State private var searchText = ""
+    @FocusState private var isSearchFocused: Bool
     
     private let mask = "••••••••"
     
@@ -27,11 +29,17 @@ struct EnvTableView: View {
         var id: EnvEntry.ID { entry.id }
     }
     
+    private var query: String {
+        searchText.trimmingCharacters(in: .whitespaces)
+    }
+    
     private var rows: [Row] {
         let duplicates = document.duplicateKeys
         let errors = document.validationErrors
+        let query = query
+        let entries = query.isEmpty ? document.entries : document.entries.filter { $0.key.localizedStandardContains(query) }
         
-        return document.entries.map { entry in
+        return entries.map { entry in
             Row(
                 entry: entry,
                 isVisible: showAll || revealed.contains(entry.id),
@@ -46,6 +54,8 @@ struct EnvTableView: View {
         let rows = rows
         
         VStack(spacing: 0) {
+            searchField
+            
             Table(rows, selection: $selection) {
                 TableColumn("") { row in
                     marker(row)
@@ -75,7 +85,9 @@ struct EnvTableView: View {
                 }
             }
             .overlay {
-                if rows.isEmpty, !isEditing {
+                if rows.isEmpty, !query.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                } else if rows.isEmpty, !isEditing {
                     ContentUnavailableView(
                         "No variables",
                         systemImage: "list.bullet.rectangle",
@@ -87,6 +99,7 @@ struct EnvTableView: View {
             if isEditing {
                 HStack {
                     Button("Add Variable", systemImage: "plus") {
+                        searchText = ""
                         let id = document.append()
                         revealed.insert(id)
                     }
@@ -100,6 +113,46 @@ struct EnvTableView: View {
             
             footer
         }
+    }
+    
+    private var searchField: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass")
+                .foregroundStyle(.secondary)
+            TextField("Search keys", text: $searchText, prompt: Text("Search keys"))
+                .textFieldStyle(.plain)
+                .focused($isSearchFocused)
+                .onKeyPress(.escape) {
+                    guard !searchText.isEmpty else { return .ignored }
+                    searchText = ""
+                    return .handled
+                }
+            if !query.isEmpty {
+                Text("\(rows.count) of \(document.entries.count)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                Button("Clear Search", systemImage: "xmark.circle.fill") {
+                    searchText = ""
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+                .foregroundStyle(.secondary)
+                .pointerStyle(.link)
+            }
+            Button("Find") {
+                isSearchFocused = true
+            }
+            .keyboardShortcut("f", modifiers: .command)
+            .opacity(0)
+            .frame(width: 0, height: 0)
+            .accessibilityHidden(true)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(.quaternary.opacity(0.5), in: .rect(cornerRadius: 6))
+        .padding(.horizontal)
+        .padding(.bottom, 8)
     }
     
     @ViewBuilder
