@@ -71,13 +71,22 @@ private struct PathState {
     }
 }
 
+private func shortPathList (_ paths: [String]) -> String {
+    guard let first = paths.first else { return "" }
+    return paths.count > 1 ? "\(first) (+\(paths.count - 1) more)" : first
+}
+
+private func fullPathList (_ paths: [String]) -> String {
+    paths.count > 1 ? "\n" + paths.joined(separator: "\n") : paths.first ?? ""
+}
+
 private enum DiscoveryStatus {
     case waiting
     case connecting
-    case scanning(String)
+    case scanning([String])
     case reading
     case found([PathState])
-    case notFound(String)
+    case notFound([String])
     case noProjectsPath
     case failed(String)
 }
@@ -522,7 +531,7 @@ struct RepoDeploymentView: View {
             case .connecting: return single(.busy("Connecting…"))
             case .scanning: return single(.busy("Scanning…"))
             case .reading: return single(.busy("Reading…"))
-            case .notFound(let path): return single(.unavailable("Not found in \(path)"))
+            case .notFound(let paths): return single(.unavailable("Not found in \(shortPathList(paths))"))
             case .noProjectsPath: return single(.unavailable("Projects path not set"))
             case .failed(let message): return single(.unavailable(message))
             case .found(let states):
@@ -664,7 +673,7 @@ struct RepoDeploymentView: View {
                 projectsPaths: projectsPaths
             ) { phase in
                 switch phase {
-                case .scanning: store.statuses[id] = .scanning(projectsPath)
+                case .scanning: store.statuses[id] = .scanning(projectsPaths)
                 case .reading: store.statuses[id] = .reading
                 }
             }
@@ -678,7 +687,7 @@ struct RepoDeploymentView: View {
                 store.statuses[id] = .failed(projectsPaths.count == 1 ? "Folder \(projectsPath) not found on server" : "None of these folders exist on the server: \(projectsPath)")
             case .notFound:
                 savedDeployments.forEach(context.delete)
-                store.statuses[id] = .notFound(projectsPath)
+                store.statuses[id] = .notFound(projectsPaths)
             case .found(let gitStates, let discovered, let pm2):
                 if discovered {
                     savedDeployments.forEach(context.delete)
@@ -811,18 +820,26 @@ private struct DiscoveryDetail: View {
             Text("Waiting…").foregroundStyle(.secondary)
         case .connecting:
             Text("Connecting…").foregroundStyle(.secondary)
-        case .scanning(let path):
-            Text("Scanning \(path)…").foregroundStyle(.secondary)
+        case .scanning(let paths):
+            Text("Scanning \(shortPathList(paths))…")
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(paths.joined(separator: "\n"))
         case .reading:
             Text("Reading git status…").foregroundStyle(.secondary)
         case .found(let states):
             let paths = states.map(\.path)
-            Text(paths.count > 1 ? "\(paths[0]) (+\(paths.count - 1) more)" : paths.first ?? "")
+            Text(shortPathList(paths))
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .help(paths.joined(separator: "\n"))
-        case .notFound(let path):
-            Text("Not found in \(path)").foregroundStyle(.secondary)
+        case .notFound(let paths):
+            Text("Not found in \(shortPathList(paths))")
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .help(paths.joined(separator: "\n"))
         case .noProjectsPath:
             Text("Projects path not set. Edit this server to add one.").foregroundStyle(.orange)
         case .failed(let message):
@@ -1000,12 +1017,12 @@ private struct ServerInspector: View {
             InspectorRow(title: "Status", value: "Waiting…")
         case .connecting:
             InspectorRow(title: "Status", value: "Connecting…")
-        case .scanning(let path):
-            InspectorRow(title: "Status", value: "Scanning \(path)…")
+        case .scanning(let paths):
+            InspectorRow(title: "Status", value: "Scanning \(fullPathList(paths))")
         case .reading:
             InspectorRow(title: "Status", value: "Reading git status…")
-        case .notFound(let path):
-            InspectorRow(title: "Status", value: "Repository not found in \(path)")
+        case .notFound(let paths):
+            InspectorRow(title: "Status", value: "Repository not found in \(fullPathList(paths))")
         case .noProjectsPath:
             InspectorRow(title: "Status", value: "Projects path not set. Edit this server to add one.", color: .orange)
         case .failed(let message):
