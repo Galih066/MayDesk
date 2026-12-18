@@ -49,6 +49,13 @@ struct RepoListView: View {
             }
             .width(min: 200, ideal: 340)
             
+            TableColumn("After Pull") { repo in
+                Label(repo.afterPull.title, systemImage: repo.usesPM2 ? "arrow.clockwise.circle" : "minus.circle")
+                    .foregroundStyle(repo.usesPM2 ? .primary : .secondary)
+                    .help(repo.usesPM2 ? "Restarts the PM2 process after pulling" : "Nothing is restarted after pulling")
+            }
+            .width(min: 100, ideal: 120)
+            
             TableColumn("Deploy") { repo in
                 Text("\(repo.deployments.count)").monospacedDigit()
             }
