@@ -55,6 +55,7 @@ struct ServerListView: View {
             server.name.localizedStandardContains(query)
                 || server.host.localizedStandardContains(query)
                 || server.username.localizedStandardContains(query)
+                || server.scanPaths.contains { $0.localizedStandardContains(query) }
         }
     }
     
@@ -85,6 +86,22 @@ struct ServerListView: View {
                 Text(server.username)
             }
             .width(min: 80, ideal: 120)
+            
+            TableColumn("Projects Paths") { server in
+                let paths = server.scanPaths
+                if let first = paths.first {
+                    Text(paths.count > 1 ? "\(first) (+\(paths.count - 1) more)" : first)
+                        .monospaced()
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .help(paths.joined(separator: "\n"))
+                } else {
+                    Text("Not set")
+                        .foregroundStyle(.orange)
+                        .help("Edit this server to add a projects path")
+                }
+            }
+            .width(min: 140, ideal: 220)
             
             TableColumn("Deploy") { server in
                 Text("\(server.deployments.count)").monospacedDigit()
@@ -133,7 +150,7 @@ struct ServerListView: View {
                 ContentUnavailableView.search(text: searchText)
             }
         }
-        .searchable(text: $searchText, prompt: "Search name, host, or username")
+        .searchable(text: $searchText, prompt: "Search name, host, username, or path")
         .toolbar {
             ToolbarItem {
                 Button("Export…", systemImage: "square.and.arrow.up") { presentExport(selection) }
