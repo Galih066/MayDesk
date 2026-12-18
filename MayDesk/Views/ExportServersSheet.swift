@@ -103,7 +103,7 @@ struct ExportServersSheet: View {
             } header: {
                 Text("Export Servers")
             } footer: {
-                Text("Exports name, host, port, username, projects path and Use sudo. Deploy locations aren't included; they're found again by scanning.")
+                Text("Exports name, host, port, username, projects paths and Use sudo. Deploy locations aren't included; they're found again by scanning.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
