@@ -491,7 +491,7 @@ nonisolated extension SSHService {
                 
                 if result.code != 0, isAuthFailure(result.output), let token = plan.githubToken, !token.isEmpty {
                     await onEvent(.output("Server credentials were rejected. Retrying with your GitHub token…\n"))
-                    result = try await stream(pullScript(path: plan.path, withToken: true), on: client, sudoPassword: sudoPassword, input: token, onOutput: output)
+                    result = try await stream(pullScript(path: plan.path, withToken: true), on: client, sudoPassword: sudoPassword, input: tokenMarker + token, onOutput: output)
                 }
                 
                 await onEvent(.finished(.pull, success: result.code == 0))
@@ -543,6 +543,7 @@ nonisolated extension SSHService {
     }
     
     private static let exitMarker = "__MAYDESK_EXIT__"
+    private static let tokenMarker = "MAYDESK_TOKEN:"
     
     private static func pullScript (path: String, withToken: Bool) -> String {
         let git = "GIT_TERMINAL_PROMPT=0 git -c safe.directory='*'"
@@ -551,7 +552,10 @@ nonisolated extension SSHService {
             "echo \"Previous commit: $(git -c safe.directory='*' rev-parse --short HEAD)\""
         ]
         if withToken {
-            lines.append("IFS= read -r MAYDESK_TOKEN")
+            lines.append("MAYDESK_TOKEN=\"\"; i=0")
+            lines.append("while [ $i -lt 3 ] && IFS= read -r line; do case \"$line\" in \(tokenMarker)*) MAYDESK_TOKEN=\"${line#\(tokenMarker)}\"; break ;; esac; i=$((i+1)); done")
+            lines.append("unset line")
+            lines.append("[ -n \"$MAYDESK_TOKEN\" ] || { echo \"MayDesk couldn't pass the GitHub token to the server.\"; exit 96; }")
             lines.append("export MAYDESK_TOKEN")
             lines.append("\(git) -c credential.helper= -c credential.helper='!f() { echo username=x-access-token; echo \"password=$MAYDESK_TOKEN\"; }; f' pull --ff-only")
         } else {
