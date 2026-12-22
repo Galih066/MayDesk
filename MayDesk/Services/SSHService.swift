@@ -549,7 +549,14 @@ nonisolated extension SSHService {
         let git = "GIT_TERMINAL_PROMPT=0 git -c safe.directory='*'"
         var lines = [
             "cd -- \(shellQuoted(path)) || exit 97",
-            "echo \"Previous commit: $(git -c safe.directory='*' rev-parse --short HEAD)\""
+            "echo \"Previous commit: $(git -c safe.directory='*' rev-parse --short HEAD)\"",
+            "set --",
+            "if ! git -c safe.directory='*' rev-parse --abbrev-ref --symbolic-full-name '@{u}' >/dev/null 2>&1; then",
+            "  b=$(git -c safe.directory='*' symbolic-ref --short -q HEAD)",
+            "  [ -n \"$b\" ] || { echo \"The server isn't on a branch, so it can't be pulled.\"; exit 95; }",
+            "  echo \"No upstream branch set. Pulling origin/$b.\"",
+            "  set -- origin \"$b\"",
+            "fi"
         ]
         if withToken {
             lines.append("MAYDESK_TOKEN=\"\"; i=0")
@@ -557,9 +564,9 @@ nonisolated extension SSHService {
             lines.append("unset line")
             lines.append("[ -n \"$MAYDESK_TOKEN\" ] || { echo \"MayDesk couldn't pass the GitHub token to the server.\"; exit 96; }")
             lines.append("export MAYDESK_TOKEN")
-            lines.append("\(git) -c credential.helper= -c credential.helper='!f() { echo username=x-access-token; echo \"password=$MAYDESK_TOKEN\"; }; f' pull --ff-only")
+            lines.append("\(git) -c credential.helper= -c credential.helper='!f() { echo username=x-access-token; echo \"password=$MAYDESK_TOKEN\"; }; f' pull --ff-only \"$@\"")
         } else {
-            lines.append("\(git) pull --ff-only")
+            lines.append("\(git) pull --ff-only \"$@\"")
         }
         return lines.joined(separator: "\n")
     }

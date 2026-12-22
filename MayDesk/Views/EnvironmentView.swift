@@ -442,14 +442,15 @@ private struct EnvFileViewer: View {
                 .foregroundStyle(.green)
             VStack(alignment: .leading, spacing: 2) {
                 Text("Saved to the server. The previous version is in \(name).bak. Restart the app to use the new values.")
+                    .lineLimit(2)
                 if case .unavailable(let reason) = restart, !reason.isEmpty {
                     Text(reason)
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                        .lineLimit(2)
                 }
             }
-            .fixedSize(horizontal: false, vertical: true)
-            Spacer()
+            .frame(maxWidth: .infinity, alignment: .leading)
             Button("OK") {
                 appliedFile = nil
             }
